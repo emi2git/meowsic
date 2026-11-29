@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Meowsic daily fix, 14:00: runs the origin/v2 copy of scripts/daily-fix (git show), so it never waits for a deploy.
+     Install: cp scripts/launchd/com.emi.meowsic-daily-fix.plist ~/Library/LaunchAgents/ &&
+              launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.emi.meowsic-daily-fix.plist
+     Remove:  launchctl bootout gui/$(id -u)/com.emi.meowsic-daily-fix -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.emi.meowsic-daily-fix</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-c</string>
+    <string>r=$HOME/git/apps/meowsic; git -C "$r" fetch -q origin v2; f=$(mktemp -t meowsic-daily-fix) &amp;&amp; git -C "$r" show origin/v2:scripts/daily-fix &gt;"$f" &amp;&amp; /bin/zsh "$f"; s=$?; rm -f "$f"; exit $s</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/Users/emi2mac/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>WorkingDirectory</key><string>/Users/emi2mac</string>
+  <key>StandardOutPath</key><string>/Users/emi2mac/Library/Logs/meowsic-daily-fix.log</string>
+  <key>StandardErrorPath</key><string>/Users/emi2mac/Library/Logs/meowsic-daily-fix.log</string>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

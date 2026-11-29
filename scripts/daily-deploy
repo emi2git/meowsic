@@ -1,0 +1,122 @@
+#!/bin/zsh
+# Daily deploy (launchd com.emi.meowsic-daily-deploy, 02:00). No Claude: when origin/v2 is ahead of the live checkout,
+# run scripts/deploy (from a fresh worktree of origin/v2) with MEOWSIC_SELF_IPS=100.74.199.55, then test-smoke.
+# The deploy's quiet check refuses while the app is in use: then retry every 15 min until 05:00 (a run started after
+# 05:00, e.g. a missed slot run on wake, tries once), then give up and say so in that day's report.
+#
+#   scripts/daily-deploy              real run
+#   scripts/daily-deploy --dry-run    checks + scripts/deploy --dry-run; changes nothing
+#   scripts/daily-deploy --hold N     (with --dry-run) hold the lock N seconds, to test the lock
+#
+# Lock: ~/Documents/Meowsic/daily-fix/.daily-deploy.lock. Log: ~/Library/Logs/meowsic-daily-deploy.log.
+# Report: a "Deploy" section appended to ~/Documents/Meowsic/daily-fix/YYYY-MM-DD.md. Notifies on success or failure.
+# Self-contained on purpose: launchd runs the origin/v2 copy (git show), so it works before the first deploy.
+emulate -L zsh
+setopt pipe_fail no_unset
+zmodload zsh/datetime
+
+REPO=${MEOWSIC_REPO:-$HOME/git/apps/meowsic}
+OUT=$HOME/Documents/Meowsic/daily-fix
+LOG=$HOME/Library/Logs/meowsic-daily-deploy.log
+LOCK=$OUT/.daily-deploy.lock
+RETRY=${MEOWSIC_DEPLOY_RETRY:-900}
+UNTIL_HOUR=5
+export MEOWSIC_SELF_IPS=${MEOWSIC_SELF_IPS:-100.74.199.55}
+export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+dry=0 hold=0
+while (( $# )); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --hold) hold=${2:?--hold N}; shift ;;
+    -h|--help) sed -n '2,13p' ${0:A}; exit 0 ;;
+    *) print -u2 "daily-deploy: unknown option $1"; exit 2 ;;
+  esac
+  shift
+done
+
+mkdir -p $OUT ${LOG:h}
+log() { local l="$(strftime '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS) [$$] $*"; print -r -- "$l" >>$LOG; [[ /dev/fd/1 -ef $LOG ]] || print -r -- "$l"; }
+notify() { /usr/bin/osascript -e "display notification \"${2//\"/\'}\" with title \"Meowsic daily deploy\" subtitle \"${1//\"/\'}\"" >/dev/null 2>&1 || true; }
+
+if ! mkdir $LOCK 2>/dev/null; then
+  op=$(<$LOCK/pid 2>/dev/null)
+  if [[ -n $op ]] && kill -0 $op 2>/dev/null; then log "already running (pid $op); exit"; exit 0; fi
+  log "stale lock (pid ${op:-?}); taking it"; rm -rf $LOCK; mkdir $LOCK || { log "cannot take the lock"; exit 1; }
+fi
+print $$ > $LOCK/pid
+WT=''
+cleanup() { [[ -n $WT && -d $WT ]] && git -C $REPO worktree remove --force $WT >>$LOG 2>&1; rm -rf $LOCK; }
+trap cleanup EXIT
+trap 'log "signal: stopping"; exit 130' INT TERM HUP
+
+start=$EPOCHSECONDS
+day=$(strftime '%Y-%m-%d' $start); stamp=$(strftime '%Y%m%d-%H%M' $start)
+REPORT=$OUT/$day.md
+section() { print -- "\n## Deploy $(strftime '%H:%M' $start)\n" >>$REPORT; for l in "$@"; do print -r -- "- $l" >>$REPORT; done; }
+fail() { log "FAIL: $1"; section "FAILED: $1" "Log: $LOG"; notify "Failed" "$1"; exit 1; }
+log "start (dry=$dry)"
+
+git -C $REPO fetch -q origin v2 || fail "git fetch origin v2"
+live=$(git -C $REPO rev-parse HEAD) new=$(git -C $REPO rev-parse origin/v2)
+if [[ $live == $new ]]; then
+  log "live is at origin/v2 (${new[1,12]}): nothing to deploy"
+  (( dry )) || section "Nothing to deploy (live = origin/v2 ${new[1,12]})."
+  (( hold )) && { log "holding the lock ${hold}s"; sleep $hold; }
+  exit 0
+fi
+git -C $REPO merge-base --is-ancestor $live $new || fail "origin/v2 is not ahead of live ${live[1,12]} (not a fast-forward)"
+n=$(git -C $REPO rev-list --count $live..$new)
+log "origin/v2 ${new[1,12]} is $n commit(s) ahead of live ${live[1,12]}"
+
+# a fresh worktree of origin/v2: its scripts/deploy (acts on the live checkout) and test-smoke
+WT=$REPO/.claude/worktrees/daily-deploy-$stamp
+git -C $REPO worktree add -q --detach $WT $new >>$LOG 2>&1 || fail "worktree add"
+for d in server/.venv omr/.venv transcribe/.venv tests/e2e/node_modules; do
+  [[ -e $REPO/$d && ! -e $WT/$d ]] && ln -s $REPO/$d $WT/$d
+done
+
+if (( dry )); then
+  $WT/scripts/deploy --dry-run 2>&1 | tee -a $LOG
+  (( hold )) && { log "holding the lock ${hold}s"; sleep $hold; }
+  log "dry run done"; exit 0
+fi
+
+# deadline: 05:00 today when started before it, else a single try
+deadline=$(strftime -r '%Y-%m-%d %H:%M' "$day 0$UNTIL_HOUR:00")
+tries=0
+while :; do
+  (( tries++ ))
+  out=$($WT/scripts/deploy 2>&1); rc=$?
+  print -r -- "$out" >>$LOG
+  (( rc == 0 )) && break
+  last=$(print -r -- "$out" | grep -E 'REFUSED|FAILED' | tail -1)
+  if [[ $out == *"in use"* || $out == *deploy_quiet:* || $out == *"job is running"* || $out == *"job running"* ]]; then
+    if (( EPOCHSECONDS + RETRY <= deadline )); then
+      log "try $tries refused (${last:-busy}); retry in $(( RETRY / 60 )) min"; sleep $RETRY; continue
+    fi
+    log "gave up after $tries tries: ${last:-busy}"
+    section "NOT deployed: still refused after $tries tries (until 0$UNTIL_HOUR:00): ${last:-the app was in use}" \
+      "origin/v2 ${new[1,12]} stays $n commit(s) ahead of live ${live[1,12]}; tonight's run tries again."
+    notify "Not deployed" "App in use until 0$UNTIL_HOUR:00 ($tries tries)"
+    exit 1
+  fi
+  fail "scripts/deploy exit $rc: ${last:-see log}"
+done
+log "deployed ${live[1,12]} -> ${new[1,12]} after $tries try(s); test-smoke starts"
+
+smoke=$($WT/scripts/test-smoke 2>&1); src=$?
+print -r -- "$smoke" >>$LOG
+sum=$(print -r -- "$smoke" | grep -iE 'passed|failed|summary|ok' | tail -3 | tr '\n' ' ')
+mins=$(( (EPOCHSECONDS - start) / 60 ))
+if (( src == 0 )); then
+  log "test-smoke passed"
+  section "Deployed ${live[1,12]} -> ${new[1,12]} ($n commit(s), try $tries, ${mins} min)." "test-smoke: passed. ${sum}"
+  notify "Deployed ${new[1,12]}" "$n commit(s); test-smoke passed"
+else
+  log "test-smoke FAILED (exit $src)"
+  section "Deployed ${live[1,12]} -> ${new[1,12]} ($n commit(s), try $tries, ${mins} min)." \
+    "test-smoke: FAILED (exit $src). ${sum}" "Log: $LOG"
+  notify "Deployed, but test-smoke failed" "See daily-fix/$day.md"
+  exit 1
+fi

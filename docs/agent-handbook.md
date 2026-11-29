@@ -7,7 +7,7 @@ What the coordinating (PM) session knows, for every agent: worktree workers, the
 | Step | What |
 |---|---|
 | Daily fix run (2 pm, headless) | Prompt: `scripts/daily-fix.prompt.md`. Read open feedback (`scripts/feedback.py list`, then `set <id> <status> --note`) and the failed-jobs log (§8), fix, test, and push to v2. It never deploys. |
-| Deploy | Once a day at 02:00: `MEOWSIC_SELF_IPS=100.74.199.55 ~/git/apps/meowsic/scripts/deploy` (the scheduler lives outside the repo). Ad-hoc deploys happen only when the user says "deploy now". Details: CLAUDE.md "How to deploy". |
+| Deploy | Once a day at 02:00: `scripts/daily-deploy` (launchd `com.emi.meowsic-daily-deploy`) runs `MEOWSIC_SELF_IPS=100.74.199.55 scripts/deploy` when origin/v2 is ahead of live, then `scripts/test-smoke`; a quiet-check refusal retries every 15 min until 05:00. The 2 pm fix run is launchd `com.emi.meowsic-daily-fix` (`scripts/daily-fix`). Plists: `~/Library/LaunchAgents/com.emi.meowsic-daily-{fix,deploy}.plist` (copies in `scripts/launchd/`). Reports: `~/Documents/Meowsic/daily-fix/YYYY-MM-DD.md`; logs `~/Library/Logs/meowsic-daily-{fix,deploy}.log`. Ad-hoc deploys happen only when the user says "deploy now". Details: CLAUDE.md "How to deploy". |
 | Worker loop | Work in a git worktree, never in `~/git/apps/meowsic`. Commit, `git merge origin/v2`, run `scripts/test-all` (docs-only changes may skip it), then `git push origin HEAD:v2`. |
 | Worktree setup | Symlink `server/.venv`, `omr/.venv`, **`transcribe/.venv`** and `tests/e2e/node_modules` from the live checkout (CLAUDE.md "How to run"). |
 | Web change | Bump `SHELL` in `web/sw.js` (`meowsic-shell-vNN`; after a merge take the next free number, because another branch may have used yours). |

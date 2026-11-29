@@ -1,0 +1,135 @@
+#!/bin/zsh
+# Daily fix (launchd com.emi.meowsic-daily-fix, 14:00): headless Claude Code reads the in-app feedback and the failed
+# jobs, fixes the code with tests, pushes to v2, retries fixed jobs, sets feedback status and writes a report.
+# It never deploys (scripts/daily-deploy does that at 02:00).
+#
+#   scripts/daily-fix              real run: fresh worktree of origin/v2, claude -p with scripts/daily-fix.prompt.md
+#   scripts/daily-fix --dry-run    checks + the prompt and the claude command; no worktree, no Claude call
+#   scripts/daily-fix --hold N     (with --dry-run) hold the lock N seconds, to test the lock
+#
+# Lock: ~/Documents/Meowsic/daily-fix/.daily-fix.lock (a second run exits 0 with "already running").
+# Timeout: MEOWSIC_DAILY_FIX_TIMEOUT seconds (default 5400 = 90 min), then TERM, then KILL.
+# Log: ~/Library/Logs/meowsic-daily-fix.log. Report: ~/Documents/Meowsic/daily-fix/YYYY-MM-DD.md (appended).
+# Self-contained on purpose: launchd runs the origin/v2 copy (git show), so it works before the first deploy.
+emulate -L zsh
+setopt pipe_fail no_unset
+zmodload zsh/datetime
+
+REPO=${MEOWSIC_REPO:-$HOME/git/apps/meowsic}
+CLAUDE=${MEOWSIC_CLAUDE:-$HOME/.local/bin/claude}
+OUT=$HOME/Documents/Meowsic/daily-fix
+LOG=$HOME/Library/Logs/meowsic-daily-fix.log
+LOCK=$OUT/.daily-fix.lock
+TIMEOUT=${MEOWSIC_DAILY_FIX_TIMEOUT:-5400}
+export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+dry=0 hold=0
+while (( $# )); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --hold) hold=${2:?--hold N}; shift ;;
+    -h|--help) sed -n '2,14p' ${0:A}; exit 0 ;;
+    *) print -u2 "daily-fix: unknown option $1"; exit 2 ;;
+  esac
+  shift
+done
+
+mkdir -p $OUT ${LOG:h}
+log() { local l="$(strftime '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS) [$$] $*"; print -r -- "$l" >>$LOG; [[ /dev/fd/1 -ef $LOG ]] || print -r -- "$l"; }
+notify() { /usr/bin/osascript -e "display notification \"${2//\"/\'}\" with title \"Meowsic daily fix\" subtitle \"${1//\"/\'}\"" >/dev/null 2>&1 || true; }
+
+# --- lock (mkdir is atomic; a lock whose pid is gone is stale) ---
+if ! mkdir $LOCK 2>/dev/null; then
+  op=$(<$LOCK/pid 2>/dev/null)
+  if [[ -n $op ]] && kill -0 $op 2>/dev/null; then log "already running (pid $op); exit"; exit 0; fi
+  log "stale lock (pid ${op:-?}); taking it"; rm -rf $LOCK; mkdir $LOCK || { log "cannot take the lock"; exit 1; }
+fi
+print $$ > $LOCK/pid
+WT=''
+cleanup() { rm -rf $LOCK; }
+trap cleanup EXIT
+trap 'log "signal: stopping"; exit 130' INT TERM HUP
+
+day=$(strftime '%Y-%m-%d' $EPOCHSECONDS); stamp=$(strftime '%Y%m%d-%H%M' $EPOCHSECONDS)
+REPORT=$OUT/$day.md
+log "start (dry=$dry) report $REPORT"
+
+# --- checks ---
+[[ -x $CLAUDE ]] || { log "FAIL: no claude at $CLAUDE"; notify "Failed" "claude not found"; exit 1; }
+[[ -d $REPO/.git ]] || { log "FAIL: no repo at $REPO"; notify "Failed" "repo not found"; exit 1; }
+CA=$HOME/Documents/Meowsic/certs/meowsic-ca.pem
+health=$(curl -fsS --max-time 5 --cacert $CA https://localhost:5180/api/health 2>/dev/null) || health=''
+log "live server: ${health:+up}${health:-DOWN (Claude will report it)}"
+
+FLAGS=(--permission-mode auto --permission-prompts none --output-format text
+  --allowedTools 'Read' 'Edit' 'Write' 'Glob' 'Grep' 'Bash(git:*)' 'Bash(scripts/test-all:*)' 'Bash(scripts/test-smoke:*)'
+    'Bash(scripts/dev-server:*)' 'Bash(scripts/feedback.py:*)'
+  --disallowedTools 'Bash(scripts/deploy:*)' 'Bash(*/scripts/deploy:*)' 'Bash(~/git/apps/meowsic/scripts/deploy:*)'
+    'Bash(launchctl:*)' 'Bash(kill:*)' 'Bash(pkill:*)')
+
+extra="Today is $day. Live server health: ${health:-not answering}. Worktree branch: daily-fix/$stamp (base origin/v2)."
+
+if (( dry )); then
+  src=${0:A:h}/daily-fix.prompt.md
+  [[ -f $src ]] || src=''
+  log "dry run: prompt ${src:-origin/v2:scripts/daily-fix.prompt.md}"
+  print -- "--- prompt ---"
+  if [[ -n $src ]]; then cat $src; else git -C $REPO show origin/v2:scripts/daily-fix.prompt.md; fi
+  print -- "\n$extra\n--- command (run in a fresh worktree of origin/v2, timeout ${TIMEOUT}s) ---"
+  print -r -- "$CLAUDE -p \"<prompt>\" ${(q)FLAGS[@]}"
+  fb=$(cd ${0:A:h}/.. && /usr/bin/python3 scripts/feedback.py list --json 2>/dev/null) && \
+    log "open feedback: $(print -r -- $fb | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d if isinstance(d,list) else d.get("items",d.get("feedback",[]))))' 2>/dev/null || print '?')" || \
+    log "open feedback: not readable (server down?)"
+  if grep -rqE "Failed jobs|failed_jobs|failedJobs|jobs/failed" ${0:A:h}/../server/meowsic ${0:A:h}/../web/js 2>/dev/null; then log "failed-jobs log: present in this checkout"
+  else log "failed-jobs log: not in this checkout yet (the prompt falls back to /api/jobs + server.log)"; fi
+  (( hold )) && { log "holding the lock ${hold}s"; sleep $hold; }
+  log "dry run done"; exit 0
+fi
+
+# --- fresh worktree of origin/v2 ---
+git -C $REPO fetch -q origin v2 || { log "FAIL: git fetch"; notify "Failed" "git fetch failed"; exit 1; }
+WT=$REPO/.claude/worktrees/daily-fix-$stamp
+git -C $REPO worktree add -q -b daily-fix/$stamp $WT origin/v2 >>$LOG 2>&1 || { log "FAIL: worktree add"; notify "Failed" "worktree add failed"; exit 1; }
+for d in server/.venv omr/.venv transcribe/.venv tests/e2e/node_modules; do
+  [[ -e $REPO/$d && ! -e $WT/$d ]] && ln -s $REPO/$d $WT/$d
+done
+prompt="$(<$WT/scripts/daily-fix.prompt.md)
+
+$extra"
+log "worktree $WT at $(git -C $WT rev-parse --short HEAD); claude starts (timeout ${TIMEOUT}s)"
+
+body=$OUT/.run-$stamp.out
+start=$EPOCHSECONDS
+(cd $WT && exec $CLAUDE -p "$prompt" $FLAGS) >$body 2>>$LOG </dev/null &
+cpid=$!
+timed_out=0
+while kill -0 $cpid 2>/dev/null; do
+  if (( EPOCHSECONDS - start > TIMEOUT )); then
+    timed_out=1; log "timeout: TERM $cpid"; kill -TERM $cpid 2>/dev/null; sleep 30; kill -KILL $cpid 2>/dev/null; break
+  fi
+  sleep 10
+done
+wait $cpid 2>/dev/null; rc=$?
+mins=$(( (EPOCHSECONDS - start) / 60 ))
+log "claude exit $rc after ${mins} min (timed out: $timed_out)"
+
+# --- report ---
+{
+  print -- "\n## Daily fix $(strftime '%H:%M' $start) (${mins} min, exit $rc$( (( timed_out )) && print ', TIMED OUT'))\n"
+  if [[ -s $body ]]; then cat $body; else print -- "- No report from Claude (see $LOG)."; fi
+} >>$REPORT
+rm -f $body
+
+# --- tidy the worktree when everything in it is pushed ---
+git -C $REPO fetch -q origin v2 2>/dev/null
+if [[ -z $(git -C $WT status --porcelain --untracked-files=no) ]] && git -C $WT merge-base --is-ancestor HEAD origin/v2; then
+  git -C $REPO worktree remove --force $WT >>$LOG 2>&1 && git -C $REPO branch -D daily-fix/$stamp >>$LOG 2>&1
+  log "worktree removed"
+else
+  log "worktree kept (unpushed work): $WT"; print -- "- Unpushed work kept in $WT" >>$REPORT
+fi
+
+if (( rc == 0 && ! timed_out )); then notify "Done (${mins} min)" "Report: daily-fix/$day.md"
+else notify "Problem (exit $rc$( (( timed_out )) && print ', timed out'))" "See daily-fix/$day.md"; fi
+log "done"
+exit $rc

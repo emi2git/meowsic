@@ -84,6 +84,12 @@ Views (`web/js/views/`):
 - Never merge, edit or `git stash` inside `~/git/apps/meowsic`.
 - **Bump `SHELL` in `web/sw.js` (meowsic-shell-vN)** on any shell change (index.html, css/, icons, vendor/). Otherwise iPad / iPhone keep the old files.
 
+## Daily jobs (launchd)
+- **14:00 `scripts/daily-fix`** (`com.emi.meowsic-daily-fix`): headless Claude Code (`claude -p --permission-mode auto --permission-prompts none`, a short `--allowedTools` list, `scripts/deploy` / `kill` / `launchctl` disallowed; never a bypass mode) in a fresh worktree `daily-fix/<stamp>` of origin/v2, with the prompt `scripts/daily-fix.prompt.md`: feedback + failed jobs → fix with tests → `scripts/test-all` → push v2 → retry fixed jobs (normal routes only) → feedback status. It never deploys. 90 min cap (`MEOWSIC_DAILY_FIX_TIMEOUT`), the worktree is removed when all is pushed.
+- **02:00 `scripts/daily-deploy`** (`com.emi.meowsic-daily-deploy`, no Claude): when origin/v2 is ahead of live, `MEOWSIC_SELF_IPS=100.74.199.55 scripts/deploy` from a fresh worktree, then `scripts/test-smoke`; a quiet-check refusal retries every 15 min until 05:00 (a later start, e.g. a missed slot run on wake, tries once).
+- Both: launchd runs the **origin/v2 copy** (`git show origin/v2:scripts/…`), so a script change works without a deploy; a lock (`~/Documents/Meowsic/daily-fix/.daily-{fix,deploy}.lock`) stops overlaps; report sections are appended to `~/Documents/Meowsic/daily-fix/YYYY-MM-DD.md`; a macOS notification at the end; logs `~/Library/Logs/meowsic-daily-{fix,deploy}.log`. `--dry-run` (and `--hold N` to test the lock) changes nothing.
+- Plists: `scripts/launchd/*.plist`, installed in `~/Library/LaunchAgents/` with `launchctl bootstrap gui/$(id -u) <plist>`; off: `launchctl bootout gui/$(id -u)/com.emi.meowsic-daily-fix` (or `-deploy`); check: `launchctl print gui/$(id -u)/com.emi.meowsic-daily-fix`.
+
 ## Data rules
 - Every bulk or data change is logged as an Activities row with an Undo that works for 24 h (`undolog.record_undo`). Files are copied into `items/<id>/.history/` (or `history/` for bulk logs) before they change.
 - The daily clean-up (`dailycleanup.py`, inside the server) runs every 24 h. It makes activities older than 24 h Final, then deletes their `.history` copies, the bulk logs, old job folders and old DB backups. It always keeps the newest backup.

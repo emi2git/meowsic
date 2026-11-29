@@ -94,6 +94,10 @@ The deploy refuses on a dirty tree, a non-fast-forward, or while someone is usin
 requests from a family device), and fails closed if it cannot tell. Shell changes bump the service-worker cache version
 so iPad and iPhone pick them up.
 
+Daily, by launchd on the Mac: `scripts/daily-fix` at 14:00 (headless Claude Code fixes feedback and failed jobs,
+tests, pushes; never deploys) and `scripts/daily-deploy` at 02:00 (deploy + smoke test). Reports go to
+`~/Documents/Meowsic/daily-fix/`. See CLAUDE.md "Daily jobs".
+
 ## Engineering practices
 
 - **Tests before ship**: smoke tests on every push, the full e2e run before a deploy; a change is done when it works end
