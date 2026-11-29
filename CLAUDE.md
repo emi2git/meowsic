@@ -1,6 +1,9 @@
 # Meowsic — read this first
 
 One app for the family's sheet music, chord charts, books and scores, used on Mac, iPad and iPhone.
+
+**Required reading for every agent: [`docs/agent-handbook.md`](docs/agent-handbook.md)** (process, hard rules, the editnotes ops, known bugs, where to look when something fails).
+
 - **web/**: a PWA in vanilla JS ES modules (no build step, no framework); `web/sw.js` caches the shell for offline.
 - **server/meowsic/**: FastAPI + SQLite (Python 3.12, `server/.venv`). It serves `web/` and `/api/*`.
 - **omr/**: sheet photo → score (homr + Audiveris + Apple Vision), with its own `omr/.venv`.

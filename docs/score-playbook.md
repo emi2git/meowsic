@@ -9,8 +9,7 @@ the library, a YouTube video, or lyrics. This is what worked (Nov 2026). Read §
 ## 0. Safety rules (hard, learned the hard way on 2026-11-24)
 - **Never write to an item the user may be editing.** Before any write, look in `~/Documents/Meowsic/work/server.log`
   for `editnotes` / `editnotes/preview` / `lyrics` requests on that id in the last 10 min. If you see any, wait or ask.
-  (A server-side "item is being edited" lock was planned. As of this writing v2 has none:
-  `grep -rniE 'edit.?lock|being edited' server/meowsic`. If that finds a lock, honour it.)
+  Also `GET /api/items/{id}/editsession` must say `active:false` (`editsafe.py`: other writers get 423; wait, never work around it).
 - **One logged, undoable save per change** (an Activities row + a `.history/` copy). Use `POST …/editnotes`,
   `POST …/lyrics` or `POST /api/items` (new item). Don't use `PUT …/musicxml`. It writes no Activities row.
   Pass `sha` (from the GET) so a save fails with 409 if the score changed underneath you.
@@ -123,8 +122,8 @@ All API calls go to `https://localhost:5180/api/…`, with the CA at `~/Document
 - If the source sheet prints chords, copy them exactly as printed (name and beat).
 - Otherwise derive them from the harmony (piano LH + RH, or melody plus any accompaniment): one chord per harmonic change,
   usually per bar or half bar. Check that each chord fits the notes on its beat (root, quality, bass), and report doubtful spots.
-- Add a missing set in one logged editnotes save (many `chord` ops; `on` in quarters from 0, bars 0-based). On a voice + piano
-  score the op writes into the piano part.
+- Add a missing set in one logged editnotes save (many `chord` ops; `on` in quarters from 0, bars 0-based). The op writes into the
+  part already holding chord names, else the top part (the melody of a voice + piano score, not the piano).
 - Work out the harmony from the notes (functional harmony, in the key). Use a slash chord only for clear bass motion
   (C/E in a walking-down line). `chordfind.py`, the automatic finder, never writes slash chords.
 - Write the names in the `chordname.py` grammar (`Bbm7`, `C/E`, `N.C.`) so the Play chords toggle can voice them.

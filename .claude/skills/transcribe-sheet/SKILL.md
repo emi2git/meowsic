@@ -30,7 +30,7 @@ The main session is the PM. Subagents do the drafting, verifying, saving and fix
   change, usually per bar or half bar. Use a slash chord only where the bass clearly says so (C/E in a walking bass).
 - Always check that each chord fits the notes on its beat (root, quality, bass). Report the doubtful spots.
 - On an existing score, add them with the editnotes `chord` op: `{op:'chord', bar, on, text}` (bars 0-based, `on` in quarters from 0).
-- In a voice + piano score (2 parts) the op writes into the piano part (`staffmove.edit_part`).
+- The op writes into the part that already holds chord names, else the top part (in a voice + piano score: above the melody, not the piano); `part` picks another. `movechords` repairs chords in the wrong part.
 
 ## 2. Choose the source
 1. Find the sheet item(s): `GET /api/items?kind=sheet`, then match the title / album. Use **all** pages in order (`GET /api/items/{id}/pages/{n}`, n from 1).
