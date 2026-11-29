@@ -514,7 +514,7 @@ check('left bar: Manage library is "Library" under Manage, no Trash of its own (
   check('Help page still opens from App', (await page.evaluate(() => location.hash)) === '#/help' && /Help/.test(await text('#main h1')));
   const secs = await page.evaluate(() => { const out = {}; let cur = null; for (const e of document.querySelectorAll('#side nav > *')) { if (e.tagName === 'H3') out[cur = e.textContent] = []; else if (cur) out[cur].push(e.querySelector('span').textContent + '>' + e.getAttribute('href')); } return out; });
   check('left bar: Manage = Library, Tags, App', (secs.Manage || []).join('|') === 'Library>#/manage|Tags>#/tags|App>#/settings', JSON.stringify(secs));
-  check('left bar: Developer (last) = Stats, Activities, Feedback, Keyboard', Object.keys(secs).join('|') === 'Manage|Developer' && (secs.Developer || []).join('|') === 'Stats>#/stats|Activities>#/activity|Feedback>#/developer|Keyboard>#/beta/keyboard', JSON.stringify(secs));
+  check('left bar: Developer (last) = Stats, Activities, Feedback, Failed jobs, Keyboard', Object.keys(secs).join('|') === 'Manage|Developer' && (secs.Developer || []).join('|') === 'Stats>#/stats|Activities>#/activity|Feedback>#/developer|Failed jobs>#/failed|Keyboard>#/beta/keyboard', JSON.stringify(secs));
   check('left bar: no App or Beta section header', !(await page.$$eval('#side h3', (e) => e.some((x) => /^(App|Beta)$/.test(x.textContent)))));
   await page.click('#side a[href="#/beta/keyboard"]'); await sleep(800);
   const kb = await page.evaluate(() => ({ hash: location.hash, h1: document.querySelector('#main h1')?.textContent, on: document.querySelector('#side .nav.on')?.getAttribute('href'), body: document.querySelector('#main').textContent }));

@@ -29,14 +29,14 @@ export function markedBars(xml) {
 }
 
 // [{bar, reason, alts: [{id, label, measure}], page, box: [x, y, w, h] in the page image's pixels, image, sheetId}];
-// list.api = true when the Mac keeps the check (GET /api/items/{id}/check, barcheck.py); without it (404: an older
+// list.api = true when the Mac keeps the check (GET /api/items/{id}/check, barcheck.py); without it ({none}, or 404 from an older Mac: an older
 // score) the bars alone, from the MusicXML
 export async function checkList(it, xml) {
   const marked = markedBars(xml);
   let j = null;
   try {
     const r = await fetch(`/api/items/${encodeURIComponent(it.id)}/check`);
-    if (r.ok) j = await r.json();
+    if (r.ok) { j = await r.json(); if (j?.none) j = null; } // {none}: this score has no kept check
     else await r.text(); // read it all, or the request stays open (through the service worker)
   } catch {}
   const why = (x) => {

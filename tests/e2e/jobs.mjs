@@ -2,6 +2,8 @@
 import './live-guard.mjs'; // refuses the live app / library
 import puppeteer from 'puppeteer-core';
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 const BASE = process.env.BASE || 'http://localhost:5190/';
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new' });
 const page = await b.newPage(); await page.setViewport({ width: 1440, height: 900 });
@@ -36,7 +38,24 @@ check('lead sheet draws', (await page.$$('#osmd svg')).length > 0);
 // transcription of a 20 s clip via upload
 await page.goto(BASE + '#/add-score', { waitUntil: 'networkidle0' }); await sleep(800);
 await page.click('#sf-src [data-s="file"]');
-const fi = await page.$('#sf-audio'); await fi.uploadFile('/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/clip.wav'); await sleep(300);
+// the clip is made here (it used to be a file in one old session's scratchpad, gone since): a 20 s tune of
+// plucked tones, 16-bit mono WAV
+const clip = (() => {
+  const sr = 22050, secs = 20, n = sr * secs, data = Buffer.alloc(44 + n * 2);
+  const tune = [60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 72, 67, 64, 60, 55, 57, 59, 60, 60];
+  for (let i = 0; i < n; i++) {
+    const t = i / sr, k = Math.floor(t * 2) % tune.length, f = 440 * 2 ** ((tune[k] - 69) / 12), age = t % 0.5;
+    const v = Math.exp(-age * 6) * (Math.sin(2 * Math.PI * f * t) + 0.4 * Math.sin(4 * Math.PI * f * t) + 0.2 * Math.sin(6 * Math.PI * f * t)) * 0.4;
+    data.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), 44 + i * 2);
+  }
+  data.write('RIFF', 0); data.writeUInt32LE(36 + n * 2, 4); data.write('WAVEfmt ', 8); data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22); data.writeUInt32LE(sr, 24); data.writeUInt32LE(sr * 2, 28);
+  data.writeUInt16LE(2, 32); data.writeUInt16LE(16, 34); data.write('data', 36); data.writeUInt32LE(n * 2, 40);
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-clip-')), 'clip.wav');
+  fs.writeFileSync(p, data);
+  return p;
+})();
+const fi = await page.$('#sf-audio'); await fi.uploadFile(clip); await sleep(300);
 await page.click('#sf-go');
 let tj = null; const t1 = Date.now();
 for (let i = 0; i < 300 && !(tj && ['done', 'failed'].includes(tj.status)); i++) { await sleep(2000); tj = (await api('/jobs')).find((j) => !oldJobs.has(j.id) && j.kind === 'transcribe'); }

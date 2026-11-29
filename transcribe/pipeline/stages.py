@@ -36,15 +36,33 @@ def clean_url(url: str):
 
 
 def _run(cmd, timeout=600, **kw):
+    """Run a tool; on a timeout its whole process group goes (yt-dlp's own helpers, e.g. the Keychain
+    `security` call, used to be left behind, each holding a macOS dialog open)."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, **kw)
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+        out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        _kill_group(p)
         raise RuntimeError(f"{Path(cmd[0]).name} timed out after {timeout}s")
-    if r.returncode:
-        err = "\n".join(l for l in (r.stderr or r.stdout).splitlines()
+    except BaseException:
+        _kill_group(p)
+        raise
+    if p.returncode:
+        err = "\n".join(l for l in (err or out).splitlines()
                         if not l.startswith(("WARNING", "         ")))
         raise RuntimeError(f"{Path(cmd[0]).name} failed: {err[-1500:].strip()}")
-    return r.stdout
+    return out
+
+
+def _kill_group(p):
+    try:
+        os.killpg(p.pid, 9)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        p.communicate(timeout=5)
+    except Exception:
+        pass
 
 
 # ---------- 1. resolve + fetch ----------
@@ -64,17 +82,54 @@ def _new_dir(base: str, uid: str) -> Path:
     return d
 
 
-# Sites that only hand over a video to a signed-in visitor: borrow the login from this browser.
+# Sites that may only hand over a video to a signed-in visitor: then borrow the login from this browser.
+# Public posts (most shared reels) need no login, so the link is always tried without one first:
+# reading Chrome's cookies asks macOS Keychain for "Chrome Safe Storage", and from the server (no one at
+# the Mac to click Allow) that call waits for ever — every Facebook link timed out on 2026-11-29.
 LOGIN_SITES = ("facebook.com", "fb.watch", "fb.com")
 LOGIN_BROWSER = os.environ.get("EMI_COOKIES_BROWSER", "chrome")
+KEYCHAIN_WAIT = 20  # s; the Keychain answers at once when access was allowed
+KEYCHAIN = {"chrome": "Chrome", "chromium": "Chromium", "brave": "Brave", "edge": "Microsoft Edge", "vivaldi": "Vivaldi"}
+LOCKED_LOGIN = ("This video needs your Facebook login, but macOS is asking for permission to read Chrome's "
+                "saved login (Keychain: \"Chrome Safe Storage\"). On the Mac, click Always Allow, then Retry.")
 
 
-def _ytdlp(url: str) -> list:
+def _ytdlp(url: str, login: bool = False) -> list:
     cmd = ["yt-dlp", "--no-playlist", "--no-warnings"]
-    host = (urlparse(url).hostname or "").lower()
-    if any(host == s or host.endswith("." + s) for s in LOGIN_SITES):
+    if login:
         cmd += ["--cookies-from-browser", LOGIN_BROWSER]
     return cmd
+
+
+def needs_login(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == s or host.endswith("." + s) for s in LOGIN_SITES)
+
+
+@functools.lru_cache(maxsize=1)
+def login_ready() -> bool:
+    """Can the browser's cookies be read without a Keychain dialog? (macOS; elsewhere: yes)."""
+    name = KEYCHAIN.get(LOGIN_BROWSER.lower())
+    if sys.platform != "darwin" or not name:
+        return True
+    try:
+        _run(["security", "find-generic-password", "-w", "-a", name, "-s", f"{name} Safe Storage"], KEYCHAIN_WAIT)
+        return True
+    except RuntimeError:
+        return False
+
+
+def ytdlp(url: str, args: list, timeout: int) -> str:
+    """yt-dlp on one link. A login site: first as a visitor; only if that fails, again with the browser's
+    login (after checking the Keychain will hand it over, so it can never hang on a dialog)."""
+    try:
+        return _run([*_ytdlp(url), *args, "--", url], timeout)
+    except RuntimeError as first:
+        if not needs_login(url):
+            raise
+        if not login_ready():
+            raise RuntimeError(f"{LOCKED_LOGIN} (as a visitor: {first})") from first
+        return _run([*_ytdlp(url, login=True), *args, "--", url], timeout)
 
 
 def resolve_song(src: str) -> Path:
@@ -86,8 +141,7 @@ def resolve_song(src: str) -> Path:
         url, vid = clean_url(src)
         if vid and (d := _find_uid(f"yt:{vid}")):
             return d
-        out = _run([*_ytdlp(url), "--print", "%(id)s\t%(title)s\t%(duration)s",
-                    "--", url], 120)
+        out = ytdlp(url, ["--print", "%(id)s\t%(title)s\t%(duration)s"], 120)
         vid, title, dur = (out.strip().split("\t") + ["", "", ""])[:3]
         uid = f"{site_of(url) or 'yt'}:{vid}"
         if d := _find_uid(uid):
@@ -120,8 +174,8 @@ def fetch(d: Path):
     for f in d.glob("download.*"):
         f.unlink()
     if src.startswith("http"):
-        out = _run([*_ytdlp(src), "-f", "bestaudio/best", "--print", "after_move:filepath",
-                    "-o", str(d / "download.%(ext)s"), "--", src], 900)
+        out = ytdlp(src, ["-f", "bestaudio/best", "--print", "after_move:filepath",
+                          "-o", str(d / "download.%(ext)s")], 900)
         src = out.strip().splitlines()[-1]
     tmp = d / "source.tmp.wav"
     _run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-ar", "44100", "-ac", "2", str(tmp)], 600)

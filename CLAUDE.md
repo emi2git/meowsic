@@ -37,7 +37,7 @@ Server (`server/meowsic/`; each file's docstring explains it, and most list thei
 - `simplepiano.py` + `smoothrhythm.py` + `arrange.py`: the Simple piano versions. `chordfind.py`: chords from notes.
 - `organize.py`, `pages.py`, `booksplit.py`, `cleanup.py` + `cleanstate.py` + `trim.py`: Manage library (Fix pages, split / join, books, crops).
 - `photoimport.py`: Add sheet music = the Photos album (only new photos since the last check; added / skipped ones never again). `titles.py`: title from a page photo. `metafill.py` / `autofill.py` / `completeinfo.py`: song info.
-- `barcheck.py`: Check bars on OMR scores. `voice.py` + `singscore.py`: singing. `feedback.py`: the Feedback queue. `ai.py`: offline tag AI.
+- `barcheck.py`: Check bars on OMR scores. `voice.py` + `singscore.py`: singing. `feedback.py`: the Feedback queue. `failures.py`: the Failed jobs log (table `failure`, never pruned; `GET /api/failures`, `POST /api/failures/{id}/retry`). `ai.py`: offline tag AI.
 - `backup.py`: JSON export / import and daily DB copies. `version.py`: git sha and shell version for health.
 
 Web (`web/js/`): `app.js` is the shell and hash router, `store.js` the library store (server / offline / mock modes), `ui.js` the shared helpers, `audio.js` playback (sampled piano; the chords on a synthesised pad, `chordplay.js`), `hands.js` the part toggles, `device.js` the device class, `easyscore.js` kids note names (heads ≤ 1 staff space on a 1.5× staff; `kidsheads.mjs`) and no tempo marks, `notevalue.js` the note / rest glyphs (SVG) for length buttons and Help.
@@ -105,7 +105,7 @@ Views (`web/js/views/`):
 - Never print lyric text in logs, reports, commits or chat: give counts only.
 - No downloads (models, packages, media) without the user's OK.
 - Test end-to-end before reporting done.
-- In-app Feedback is the user's request queue: Developer → Feedback; CLI `scripts/feedback.py`. Claude sets status and fix notes, and the history is kept.
+- In-app Feedback is the user's request queue: Developer → Feedback; CLI `scripts/feedback.py`. Claude sets status and fix notes, and the history is kept. Failed transcriptions / new scores: Developer → Failed jobs (`GET /api/failures`).
 - Tasks: `TASKS.md` in this repo (moved from `~/Documents/Meowsic/work/pm-tasks.md`, which now only points here).
 
 ## Transcribing songs (private use)

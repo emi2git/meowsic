@@ -276,6 +276,8 @@ def _load(cf, it):
 @router.get('/items/{item_id}/check')
 def get_check(item_id: str, c=Depends(conn), cf=Depends(cfg)):
     it = must_item(c, item_id)
+    if not check_file(item_dir(cf, it), it['folder']):  # most scores: no check kept (200, not a 404 on every open)
+        return {'none': True, 'bars': [], 'pages': [], 'open': []}
     d, _, data = _load(cf, it)
     text = _xml_path(cf, it).read_text(encoding='utf-8')
     still = set(open_bars(text))

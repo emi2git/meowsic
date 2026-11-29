@@ -11,6 +11,7 @@ from . import ai, backup, editsafe, barcheck, booksplit, chords, cleanup, dailyc
 from .db import WEB_DIR, Config, connect, init_db, log_event
 from .items import conn
 from . import feedback  # Utilities → Feedback
+from . import failures  # Developer → Failed jobs
 from . import completeinfo  # Manage library → Complete info
 from .version import version
 
@@ -21,7 +22,10 @@ def create_app(data=None, background=True) -> FastAPI:
     c0 = connect(cfg); photoimport.ensure_schema(c0); c0.close()  # sheet_page.photo_id + photo_import (From Photos)
     c0 = connect(cfg); feedback.ensure_schema(c0); c0.close()  # feedback + feedback_history tables
     c0 = connect(cfg); completeinfo.ensure_schema(c0); c0.close()  # info_mark (Complete info: skip / don't know)
+    c0 = connect(cfg); failures.ensure_schema(c0); c0.close()  # failure (Developer → Failed jobs)
     jobs.recover(cfg)
+    try: failures.backfill(cfg)  # failed jobs from the job table + server.log (idempotent)
+    except Exception as e: __import__('logging').getLogger('meowsic').warning('failure backfill: %s', e)
     stop = threading.Event()
 
     @asynccontextmanager
@@ -43,12 +47,14 @@ def create_app(data=None, background=True) -> FastAPI:
         if 'cache-control' not in resp.headers: resp.headers['Cache-Control'] = 'no-store'  # page images set their own (no-cache + ETag)
         return resp
 
-    app.middleware('http')(editsafe.lock_middleware)  # 423 while Edit notes is open on the item (editsafe.py)
+    app.middleware('http')(editsafe.lock_middleware)
+    app.middleware('http')(failures.create_failures)  # a failed create request -> Developer → Failed jobs  # 423 while Edit notes is open on the item (editsafe.py)
 
     for r in (editsafe.router, items.router, jobs.router, backup.router, chords.router, ai.router, cleanup.router, pages.router, booksplit.router, titles.router, versions.router, photoimport.router, undo.router, voice.router, lyricsedit.router, barcheck.router, simplepiano.router, scorechords.router, dailycleanup.router, organize.router, staffmove.router):
         app.include_router(r)
     app.include_router(feedback.router)
     app.include_router(completeinfo.router)
+    app.include_router(failures.router)
 
     @app.get('/api/health')
     def health():

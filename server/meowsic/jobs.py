@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import threading
+import traceback
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
@@ -25,6 +26,7 @@ class Cancelled(Exception):
 class JobContext:
     def __init__(self, cfg, job_id):
         self.cfg, self.id = cfg, job_id
+        self.trace = ''  # a failure's traceback (the pipeline's own, then ours), kept in the failure log
 
     def _job(self, c):
         return c.execute('SELECT * FROM job WHERE id=?', (self.id,)).fetchone()
@@ -67,6 +69,13 @@ class JobContext:
             c.commit()
         finally:
             c.close()
+        if status == 'failed':  # Developer → Failed jobs (failures.py): kept for good
+            try:
+                from .failures import record_job
+                record_job(self.cfg, self.id, error=msg or '', trace=self.trace)
+            except Exception as e:  # never let the record hide the failure itself
+                import logging
+                logging.getLogger('meowsic').warning('failure not recorded for %s: %s', self.id, e)
 
 
 def stub_runner(ctx: JobContext):
@@ -83,6 +92,7 @@ def run_job(app, job_id, runner=None):
     except Cancelled:
         pass
     except Exception as e:  # a crash marks the job failed, never the server
+        ctx.trace = '\n\n'.join(t for t in (ctx.trace, traceback.format_exc()) if t)
         try: ctx.update(msg=f'Failed: {e}', status='failed')
         except Cancelled: pass
 
@@ -96,6 +106,10 @@ def recover(cfg):
         c.execute("UPDATE job SET status='failed', log=?, done_at=? WHERE id=?", (json.dumps(log), now_ms(), r['id']))
     c.commit()
     c.close()
+    from .failures import record_job
+    for r in rows:
+        try: record_job(cfg, r['id'], error='the server restarted', trace='')
+        except Exception: pass
 
 
 @router.get('/jobs')

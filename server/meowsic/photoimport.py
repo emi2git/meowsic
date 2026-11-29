@@ -302,6 +302,12 @@ def _analyze(cf, st, words):
         st['status'] = 'ready'
     except Exception as e:
         st['status'], st['error'] = 'failed', str(e)[:400]
+        try:
+            import traceback
+            from .failures import record_other
+            record_other(cf, 'photos', st.get('album') or 'Photos album', str(e), traceback.format_exc(),
+                         refs={'session': st.get('id'), 'photos': st.get('total')}, stage='Read the photos')
+        except Exception: pass
     st['readyAt'] = now_ms()
     _save(cf, st)
 

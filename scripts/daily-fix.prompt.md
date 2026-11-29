@@ -9,11 +9,11 @@ than leave work half done.
 ## Job
 1. **Read the inputs.**
    - New feedback: `scripts/feedback.py list --json` (New + In progress). `scripts/feedback.py show <id>` for one.
-   - Failed jobs: another agent is adding a failed-jobs log (a Developer → Failed jobs view plus an API or table).
-     Look in this checkout for it (`grep -rnE "Failed jobs|failed_jobs|failedJobs|jobs/failed" server/meowsic web/js scripts docs CLAUDE.md`) and use
-     it if it is there. If it is not there yet, use `GET https://localhost:5180/api/jobs` (status `failed`,
-     CA `~/Documents/Meowsic/certs/meowsic-ca.pem`) and the tail of `~/Documents/Meowsic/work/server.log`, and say
-     in the report that the failed-jobs log was missing.
+   - Failed jobs: the failed-jobs log (Developer → Failed jobs, `server/meowsic/failures.py`):
+     `GET https://localhost:5180/api/failures?limit=100` (CA `~/Documents/Meowsic/certs/meowsic-ca.pem`), newest first;
+     each row has source, name, jobId, stage, error, trace, canRetry, retryJob / retryStatus. New since the last report =
+     `at` after it and no `retryJob`. Older servers without it (404): `GET /api/jobs` (status `failed`) and the tail
+     of `~/Documents/Meowsic/work/server.log`.
    - Nothing new in either → write a two-line report and stop.
 2. **Fix the code**, one cause at a time, each with a test (pytest in `server/tests/`, or an e2e suite). Skip what
    you can't fix safely; say why in the report.
@@ -24,7 +24,7 @@ than leave work half done.
 3. **Do NOT deploy.** Never run `scripts/deploy` (with or without options). Deploys happen at 02:00 by
    `scripts/daily-deploy`. A fix that needs the live server to run new code is "pushed, deploys at 02:00".
 4. **Retry failed jobs** whose cause is fixed AND already live (the running server's `/api/health` `serverSha`
-   contains the fix), only through the app's normal routes (`POST /api/jobs`, a new item or a new version, logged with
+   contains the fix), only through the app's normal routes (`POST /api/failures/<id>/retry` for a row with canRetry, else `POST /api/jobs`, a new item or a new version, logged with
    Undo). Never edit the DB or `~/Documents/Meowsic` files directly. Otherwise list them as "retry after deploy".
 5. **Set the feedback status** with `scripts/feedback.py set <id> <status> --note "…"`: `fixed` only when pushed and
    tested (say "live after 02:00 deploy" if not live yet), `in_progress` when partly done, otherwise leave it and say

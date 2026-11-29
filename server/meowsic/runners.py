@@ -329,6 +329,7 @@ def run_driver(ctx, work, src, versions, opts, prog: Progress):
                     made[ev['version']] = ev
                 elif ev['ev'] == 'error':
                     err = ev['error']
+                    ctx.trace = ev.get('trace', '') or ''
                     log.warning('transcription %s failed: %s\n%s', ctx.id, err, ev.get('trace', ''))
             elif line.strip():
                 tail.append(line.rstrip())

@@ -61,6 +61,14 @@ def test_get(client, score):
     assert client.get('/api/items/m-nothere/check').status_code == 404
 
 
+def test_get_without_a_kept_check_is_200_none(client):
+    """Most scores keep no check: the score view asks on every open, so it is a 200 {none}, not a 404."""
+    it = client.post('/api/items', json={'kind': 'score', 'title': 'Plain', 'musicxmlText': score_xml()}).json()
+    r = client.get(f'/api/items/{it["id"]}/check')
+    assert r.status_code == 200 and r.json() == {'none': True, 'bars': [], 'pages': [], 'open': []}
+    assert client.post(f'/api/items/{it["id"]}/check', json={'action': 'ok', 'bar': 2}).status_code == 404
+
+
 def test_mark_ok_then_undo(client, score):
     before = client.get(f'/api/items/{score["id"]}/musicxml').text
     j = client.post(f'/api/items/{score["id"]}/check', json={'bar': 3, 'action': 'ok'}).json()
