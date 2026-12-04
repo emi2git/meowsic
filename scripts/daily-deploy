@@ -124,7 +124,8 @@ for d in server/.venv omr/.venv transcribe/.venv tests/e2e/node_modules; do
 done
 
 if (( dry )); then
-  $WT/scripts/deploy --dry-run 2>&1 | tee -a $LOG
+  if [[ /dev/fd/1 -ef $LOG ]]; then $WT/scripts/deploy --dry-run 2>&1  # launchd: stdout is the log already
+  else $WT/scripts/deploy --dry-run 2>&1 | tee -a $LOG; fi
   (( hold )) && { log "holding the lock ${hold}s"; sleep $hold; }
   log "dry run done"; exit 0
 fi

@@ -108,7 +108,7 @@ log "live server: $hl"
 FLAGS=(--permission-mode auto --permission-prompts none --output-format text
   --allowedTools 'Read' 'Edit' 'Write' 'Glob' 'Grep' 'Bash(git:*)' 'Bash(scripts/test-all:*)' 'Bash(scripts/test-smoke:*)'
     'Bash(scripts/dev-server:*)' 'Bash(scripts/feedback.py:*)'
-  --disallowedTools 'Bash(scripts/deploy:*)' 'Bash(*/scripts/deploy:*)' 'Bash(~/git/apps/meowsic/scripts/deploy:*)'
+  --disallowedTools 'Bash(scripts/deploy:*)' 'Bash(*/scripts/deploy*)' 'Bash(~/git/apps/meowsic/scripts/deploy:*)'
     'Bash(launchctl:*)' 'Bash(kill:*)' 'Bash(pkill:*)')
 
 extra="Today is $day. Live server health: ${health:-$hl}. Worktree branch: daily-fix-$stamp (base origin/v2). The Meowsic CA for curl --cacert: ${CA:-none readable}. You run from launchd: ~/Documents is not readable here (macOS privacy); use the live API."
