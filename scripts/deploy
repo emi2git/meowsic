@@ -96,7 +96,7 @@ main() {
     [[ -f $quiet ]] || die "missing $quiet"
     # this Mac's own addresses (LAN, the Meowsic tailnet node; allowlist: env MEOWSIC_SELF_IPS) are found by the script
     if (( dry )); then say "${$(/usr/bin/python3 "$quiet" "$DATA" --url "$URL" --cacert "$CA" --dry-run 2>&1 || print 'cannot check (a real run would refuse)')//$'\n'/; }"
-    elif qwhy=$(/usr/bin/python3 "$quiet" "$DATA" --url "$URL" --cacert "$CA" 2>&1); then say "quiet: no edit session; no user device active for 5 min ${qwhy//$'\n'/; }"
+    elif qwhy=$(/usr/bin/python3 "$quiet" "$DATA" --url "$URL" --cacert "$CA" 2>&1); then say "quiet: no edit session; no user device active for 5 min ${${qwhy//$'\n'/; }#quiet }"
     elif [[ $qwhy == deploy_quiet:* ]]; then die "${qwhy//$'\n'/; }"
     else die "the app is in use: ${qwhy//$'\n'/; }"; fi
   fi
