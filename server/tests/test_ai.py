@@ -133,6 +133,10 @@ def test_autotag(client, llm):
     assert client.get('/api/items').json() == before  # nothing saved
     assert 'Frozen' in llm[-1] and 'Never printed' not in llm[-1].split('Tag list')[1].split('\n')[1]
     assert client.post('/api/ai/autotag', json={'ids': []}).status_code == 400
+    # a finished tags job's result ({suggestions}) fed back as ids gave a 'type dict is not supported' job failure
+    n_jobs = len(client.get('/api/jobs').json())
+    assert client.post('/api/ai/autotag', json={'ids': [{'suggestions': []}]}).status_code == 400
+    assert len(client.get('/api/jobs').json()) == n_jobs  # no job started
     j = client.post('/api/ai/autotag', json={'ids': [a]}).json()
     assert j['kind'] == 'tags' and j['status'] in ('queued', 'running', 'done')
 

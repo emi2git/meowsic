@@ -488,6 +488,8 @@ def autotag_endpoint(request: Request, body: dict = Body(...)):
     ids = body.get('ids') or []
     if isinstance(ids, str): ids = [ids]
     if not ids: raise HTTPException(400, 'ids are required')
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(400, 'ids must be item ids (strings)')
     cfg = request.app.state.cfg
 
     def work(ctx, progress):
