@@ -52,6 +52,7 @@ Updated: 2026-11-25
 
 ## Done today (live)
 - Daily jobs (launchd): 14:00 scripts/daily-fix (headless Claude, auto mode: feedback + failed jobs → fix, test, push; no deploy) and 02:00 scripts/daily-deploy (deploy + test-smoke, retries until 05:00); reports in ~/Documents/Meowsic/daily-fix/
+- Daily jobs fixed (2026-12-05): no ~/Documents from launchd (TCC): quiet check / backup / restart over HTTPS (/api/deploy/*, server re-execs itself), lock + CA copy in ~/Library/Application Support/Meowsic, reports in ~/Library/Logs/Meowsic/daily-fix; branch daily-fix-<stamp>; git fetch retries (DNS); dry-run switch file for kickstart tests
 - Agent handbook: docs/agent-handbook.md (process, hard rules, editnotes ops, known bugs, where to look), required reading from CLAUDE.md
 - Remote access via Tailscale: https://meowsic-mac.tailf62bf.ts.net (tailnet only, `tailscale serve` → :5180, Funnel off; rootless LaunchAgent com.emi.tailscaled; CLAUDE.md "Remote access (Tailscale)")
 - Edit notes: 32nd notes and rests (button, key 1, dotted, MIDI key B, A–G after a length key, paste; divisions raised safely) and every length shown as a note / rest glyph instead of 1/16-style text, also in Help and the Keyboard beta (pytest test_note32, e2e note32)

@@ -155,4 +155,4 @@ def test_dry_run_only_reports(tmp_path, monkeypatch, capsys):
     assert out.startswith('not quiet: ') and 'edit session' in out and '5 quiet minutes' in out
     assert dq.main([str(d)]) == 1
     assert dq.main([str(_data(tmp_path / 'b')), '--dry-run']) == 0
-    assert capsys.readouterr().out == 'quiet\n'
+    assert capsys.readouterr().out == 'quiet (via files)\n'

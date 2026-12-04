@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Is the live app quiet enough to deploy? (scripts/deploy runs this before it changes anything users would see.)
 
-  deploy_quiet.py <data folder> [--self IP ...] [--dry-run]
+  deploy_quiet.py <data folder> [--url https://localhost:5180] [--cacert CA] [--self IP ...] [--dry-run]
       exit 0 = quiet, 1 = not now (the reasons on stderr), 2 = could not check (fail closed: no deploy)
       --dry-run: only report (one line on stdout: "quiet" or "not quiet: ..." or "cannot check: ..."), exit 0
 
@@ -16,12 +16,20 @@ and the allowlist (--self, env MEOWSIC_SELF_IPS: comma / space separated). Other
 interfaces (e.g. Tailscale.app's own node, emis-macbook-air) are NOT this Mac: a browser on it reaches the app over
 the tailnet like any device. Requests over Tailscale (tailscale serve → localhost) carry the device's own 100.x
 address (proxy headers), so they count.
-Activity comes from the access lines of <data>/work/server.log (uvicorn, local time); the sessions from
-<data>/meowsic.db (read-only: mode=ro, else a normal connection with PRAGMA query_only).
+Source, first that works:
+  1. the live server (--url): GET /api/deploy/quiet (livestate.py) = its active edit sessions and, per client, the
+     last request / API write since it started. No file is read, so it works from launchd, which macOS privacy
+     (TCC) keeps out of ~/Documents. A server up for less than 5 minutes knows too little: "not now".
+  2. files (a server without that route, or none answering): the access lines of <data>/work/server.log (uvicorn,
+     local time) and the sessions in <data>/meowsic.db (read-only: mode=ro, else PRAGMA query_only).
 Any error = fail closed: one line, no traceback, no deploy.
 """
 import argparse
 import ipaddress
+import json
+import ssl
+import urllib.error
+import urllib.request
 import os
 import re
 import subprocess
@@ -41,6 +49,25 @@ BACKGROUND = re.compile(r'^(/api/health|/api/jobs|/sw\.js|/api/items/[^/]+/edits
 WRITES = {'POST', 'PUT', 'PATCH', 'DELETE'}
 TS_SOCKET = Path.home() / 'Library/Application Support/Tailscale-Meowsic/tailscaled.sock'  # the Meowsic node's tailscaled
 TAILNET = (ipaddress.ip_network('100.64.0.0/10'), ipaddress.ip_network('fd7a:115c:a1e0::/48'))
+
+
+CA_PLACES = (Path.home() / 'Library/Application Support/Meowsic/meowsic-ca.pem',  # livestate.mirror_ca: launchd can read it
+             Path.home() / 'Documents/Meowsic/certs/meowsic-ca.pem')
+
+
+def find_ca():
+    """The Meowsic CA: $MEOWSIC_CA, else the copy outside ~/Documents, else the original (None: none readable)."""
+    for p in [os.environ.get('MEOWSIC_CA') or '', *CA_PLACES]:
+        if not p: continue
+        try:
+            if Path(p).read_bytes(): return str(p)
+        except OSError:
+            continue
+    return None
+
+
+class NoRoute(Exception):
+    """The server has no /api/deploy/quiet (older code) or does not answer: use the files."""
 
 
 class CheckError(Exception):
@@ -135,14 +162,60 @@ def sessions(db, now):
         c.close()
 
 
-def check(data, own=(), now=None):
-    """[] when quiet, else the reasons."""
+def fetch_state(url, cacert=None, timeout=8):
+    """GET <url>/api/deploy/quiet -> dict. NoRoute when the server lacks it (404) or does not answer at all;
+    CheckError for anything else (a bad answer must not look quiet)."""
+    ctx = ssl.create_default_context(cafile=cacert) if url.startswith('https') else None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+    try:
+        with opener.open(url.rstrip('/') + '/api/deploy/quiet', timeout=timeout) as r:
+            d = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 405): raise NoRoute(f'the server has no /api/deploy/quiet (HTTP {e.code})') from None
+        raise CheckError(f'/api/deploy/quiet answered HTTP {e.code}') from None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLError): raise CheckError(f'HTTPS check failed ({e.reason})') from None
+        raise NoRoute(f'the server does not answer ({e.reason})') from None
+    except (OSError, ValueError) as e:
+        raise CheckError(f'/api/deploy/quiet: {type(e).__name__}: {e}') from None
+    if not isinstance(d, dict) or not all(k in d for k in ('now', 'startedAt', 'sessions', 'clients')):
+        raise CheckError('/api/deploy/quiet: unexpected answer')
+    return d
+
+
+def from_server(d, own):
+    """(sessions [(item, beat)], uptime s, request age, write age, who) from the server's answer."""
+    now = float(d['now'])
+    s = [(x['itemId'], x['beatAt']) for x in d['sessions']]
+    last_req = last_write = who = None
+    for cl in d['clients']:
+        if is_local(cl['ip'], own): continue
+        if cl.get('lastRequest') and (last_req is None or cl['lastRequest'] > last_req): last_req, who = cl['lastRequest'], cl['ip']
+        if cl.get('lastWrite') and (last_write is None or cl['lastWrite'] > last_write): last_write = cl['lastWrite']
+    age = lambda t: None if t is None else max(0.0, now - t)
+    return s, now - float(d['startedAt']), age(last_req), age(last_write), who
+
+
+def check(data, own=(), now=None, url=None, cacert=None, info=None):
+    """[] when quiet, else the reasons. info (a dict) gets 'source': 'server' | 'files' (+ 'fallback': why)."""
     now = time.time() if now is None else now
     data = Path(data)
     why = []
-    s = sessions(data / 'meowsic.db', now)
-    if s: why.append(f'{len(s)} edit session(s) active (Edit notes open on {", ".join(sorted({r[0] for r in s}))}): wait until it is closed')
-    req, wr, who = activity(data / 'work' / 'server.log', set(own), now)
+    d = None
+    if url:
+        try: d = fetch_state(url, cacert)
+        except NoRoute as e:
+            if info is not None: info['fallback'] = str(e)
+    if d is not None:
+        if info is not None: info['source'] = 'server'
+        s, up, req, wr, who = from_server(d, set(own))
+        if up < QUIET_S:
+            why.append(f'the server started {int(up)} s ago, too short to know who is using it: wait {int(QUIET_S - up) + 1} s more')
+    else:
+        if info is not None: info['source'] = 'files'
+        s = sessions(data / 'meowsic.db', now)
+        req, wr, who = activity(data / 'work' / 'server.log', set(own), now)
+    if s: why.insert(0, f'{len(s)} edit session(s) active (Edit notes open on {", ".join(sorted({r[0] for r in s}))}): wait until it is closed')
     if req is not None and req < QUIET_S:
         why.append(f'a user device ({who}) was active {int(req)} s ago: wait {int(QUIET_S - req) + 1} s more (5 quiet minutes)')
     if wr is not None and wr < WRITE_S:
@@ -155,17 +228,22 @@ def main(argv=None):
     ap.add_argument('data')
     ap.add_argument('--self', dest='own', nargs='*', default=[], help="more of this Mac's own addresses (allowlist; also env MEOWSIC_SELF_IPS)")
     ap.add_argument('--dry-run', action='store_true', help='only report, always exit 0')
+    ap.add_argument('--url', default=None, help='the live server (e.g. https://localhost:5180): ask it first')
+    ap.add_argument('--cacert', default=None, help='CA for --url (default: find_ca())')
     a = ap.parse_args(argv)
+    info = {}
     try:
         own = self_addresses(allow=[*a.own, os.environ.get('MEOWSIC_SELF_IPS', '')])
-        why = check(a.data, own)
+        why = check(a.data, own, url=a.url, cacert=a.cacert or (find_ca() if a.url else None), info=info)
     except Exception as e:  # fail closed, one line, no traceback
         msg = str(e) if isinstance(e, CheckError) else f'{type(e).__name__}: {e}'
         if a.dry_run: print(f'cannot check (a real deploy would refuse): {msg}'); return 0
         print(f'deploy_quiet: cannot check, refusing to deploy: {msg}', file=sys.stderr); return 2
+    src = f" (via {info.get('source', '?')}{'; ' + info['fallback'] if info.get('fallback') else ''})"
     if a.dry_run:
-        print('quiet' if not why else 'not quiet: ' + '; '.join(why)); return 0
-    for w in why: print(w, file=sys.stderr)
+        print(('quiet' if not why else 'not quiet: ' + '; '.join(why)) + src); return 0
+    for w in why: print(w + src, file=sys.stderr)
+    if not why: print('quiet' + src)
     return 1 if why else 0
 
 

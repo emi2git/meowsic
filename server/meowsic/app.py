@@ -13,6 +13,7 @@ from .items import conn
 from . import feedback  # Utilities → Feedback
 from . import failures  # Developer → Failed jobs
 from . import completeinfo  # Manage library → Complete info
+from . import livestate  # /api/deploy/*: what scripts/deploy needs, over HTTP
 from .version import version
 
 
@@ -26,6 +27,7 @@ def create_app(data=None, background=True) -> FastAPI:
     jobs.recover(cfg)
     try: failures.backfill(cfg)  # failed jobs from the job table + server.log (idempotent)
     except Exception as e: __import__('logging').getLogger('meowsic').warning('failure backfill: %s', e)
+    livestate.mirror_ca(cfg)  # the CA where launchd scripts can read it (not ~/Documents)
     stop = threading.Event()
 
     @asynccontextmanager
@@ -40,6 +42,7 @@ def create_app(data=None, background=True) -> FastAPI:
     app.state.cfg = cfg
     app.state.connect = lambda: connect(cfg)
     app.state.job_runner = runners.dispatch
+    app.state.restartable = False  # __main__ sets it: POST /api/deploy/restart re-executes the process
 
     @app.middleware('http')
     async def no_store(request, call_next):
@@ -48,6 +51,7 @@ def create_app(data=None, background=True) -> FastAPI:
         return resp
 
     app.middleware('http')(editsafe.lock_middleware)
+    app.middleware('http')(livestate.activity_middleware)  # who asked what when (deploy quiet check)
     app.middleware('http')(failures.create_failures)  # a failed create request -> Developer → Failed jobs  # 423 while Edit notes is open on the item (editsafe.py)
 
     for r in (editsafe.router, items.router, jobs.router, backup.router, chords.router, ai.router, cleanup.router, pages.router, booksplit.router, titles.router, versions.router, photoimport.router, undo.router, voice.router, lyricsedit.router, barcheck.router, simplepiano.router, scorechords.router, dailycleanup.router, organize.router, staffmove.router):
@@ -55,6 +59,7 @@ def create_app(data=None, background=True) -> FastAPI:
     app.include_router(feedback.router)
     app.include_router(completeinfo.router)
     app.include_router(failures.router)
+    app.include_router(livestate.router)
 
     @app.get('/api/health')
     def health():

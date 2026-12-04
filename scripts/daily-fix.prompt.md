@@ -10,10 +10,11 @@ than leave work half done.
 1. **Read the inputs.**
    - New feedback: `scripts/feedback.py list --json` (New + In progress). `scripts/feedback.py show <id>` for one.
    - Failed jobs: the failed-jobs log (Developer → Failed jobs, `server/meowsic/failures.py`):
-     `GET https://localhost:5180/api/failures?limit=100` (CA `~/Documents/Meowsic/certs/meowsic-ca.pem`), newest first;
+     `GET https://localhost:5180/api/failures?limit=100` (`curl --cacert "$MEOWSIC_CA"`; the wrapper also names the CA below), newest first;
      each row has source, name, jobId, stage, error, trace, canRetry, retryJob / retryStatus. New since the last report =
-     `at` after it and no `retryJob`. Older servers without it (404): `GET /api/jobs` (status `failed`) and the tail
-     of `~/Documents/Meowsic/work/server.log`.
+     `at` after it and no `retryJob`. Older servers without it (404): `GET /api/jobs` (status `failed`).
+   - You run from launchd: macOS privacy keeps you out of `~/Documents` (reads fail with "Operation not
+     permitted" / "authorization denied"). Use only the live API; never try to work around it.
    - Nothing new in either → write a two-line report and stop.
 2. **Fix the code**, one cause at a time, each with a test (pytest in `server/tests/`, or an e2e suite). Skip what
    you can't fix safely; say why in the report.
@@ -46,7 +47,7 @@ than leave work half done.
 
 ## Output
 Your final message IS the report (Markdown, short, no title line; the wrapper adds a heading and saves it to
-`~/Documents/Meowsic/daily-fix/<date>.md`). Sections, bullets only:
+`~/Library/Logs/Meowsic/daily-fix/<date>.md`, linked from `~/Documents/Meowsic/daily-fix`). Sections, bullets only:
 - **Inputs**: feedback count (ids), failed jobs count (ids / kinds), whether the failed-jobs log exists.
 - **Fixed**: what, commit sha, tests run and result.
 - **Feedback status set**: id → status.

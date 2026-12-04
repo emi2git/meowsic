@@ -7,19 +7,27 @@
 #   scripts/daily-fix --dry-run    checks + the prompt and the claude command; no worktree, no Claude call
 #   scripts/daily-fix --hold N     (with --dry-run) hold the lock N seconds, to test the lock
 #
-# Lock: ~/Documents/Meowsic/daily-fix/.daily-fix.lock (a second run exits 0 with "already running").
+#   touch ~/Library/Application\ Support/Meowsic/daily-fix.dry-run   every run (launchd too) is a dry run while it exists
+#
+# Lock: ~/Library/Application Support/Meowsic/.daily-fix.lock (a second run exits 0 with "already running").
 # Timeout: MEOWSIC_DAILY_FIX_TIMEOUT seconds (default 5400 = 90 min), then TERM, then KILL.
-# Log: ~/Library/Logs/meowsic-daily-fix.log. Report: ~/Documents/Meowsic/daily-fix/YYYY-MM-DD.md (appended).
+# Log: ~/Library/Logs/meowsic-daily-fix.log. Report: ~/Library/Logs/Meowsic/daily-fix/YYYY-MM-DD.md (appended;
+# ~/Documents/Meowsic/daily-fix links there). Never reads ~/Documents (launchd can't): the live API only.
+# Branch: daily-fix-<stamp> (not daily-fix/<stamp>: a branch "daily-fix" made every run fail from 2026-11-30).
 # Self-contained on purpose: launchd runs the origin/v2 copy (git show), so it works before the first deploy.
 emulate -L zsh
 setopt pipe_fail no_unset
 zmodload zsh/datetime
 
 REPO=${MEOWSIC_REPO:-$HOME/git/apps/meowsic}
+# Nothing here may live in ~/Documents: macOS privacy (TCC) keeps launchd jobs out of it (2026-11-30 .. 12-04 every
+# run failed on it). Reports: ~/Library/Logs/Meowsic/daily-fix (~/Documents/Meowsic/daily-fix links there);
+# lock + dry-run switch + the CA copy: ~/Library/Application Support/Meowsic.
+STATE=${MEOWSIC_STATE_DIR:-$HOME/Library/Application Support/Meowsic}
+OUT=${MEOWSIC_DAILY_OUT:-$HOME/Library/Logs/Meowsic/daily-fix}
 CLAUDE=${MEOWSIC_CLAUDE:-$HOME/.local/bin/claude}
-OUT=$HOME/Documents/Meowsic/daily-fix
-LOG=$HOME/Library/Logs/meowsic-daily-fix.log
-LOCK=$OUT/.daily-fix.lock
+LOG=${MEOWSIC_DAILY_LOG:-$HOME/Library/Logs/meowsic-daily-fix.log}
+LOCK=$STATE/.daily-fix.lock
 TIMEOUT=${MEOWSIC_DAILY_FIX_TIMEOUT:-5400}
 export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
@@ -34,9 +42,45 @@ while (( $# )); do
   shift
 done
 
-mkdir -p $OUT ${LOG:h}
+mkdir -p $OUT $STATE ${LOG:h}
 log() { local l="$(strftime '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS) [$$] $*"; print -r -- "$l" >>$LOG; [[ /dev/fd/1 -ef $LOG ]] || print -r -- "$l"; }
 notify() { /usr/bin/osascript -e "display notification \"${2//\"/\'}\" with title \"Meowsic daily fix\" subtitle \"${1//\"/\'}\"" >/dev/null 2>&1 || true; }
+# the Meowsic CA, readable from launchd (the server copies it out of ~/Documents: livestate.mirror_ca)
+CA=${MEOWSIC_CA:-}
+if [[ -z $CA ]]; then
+  for c in "$STATE/meowsic-ca.pem" "$HOME/Documents/Meowsic/certs/meowsic-ca.pem"; do
+    [[ -r $c ]] && head -c1 "$c" >/dev/null 2>&1 && { CA=$c; break; }
+  done
+fi
+export MEOWSIC_CA=$CA
+# git fetch with retries: a Mac just awake may have no DNS yet (2026-12-03: "Resolving timed out" for 15 min)
+fetch_retry() {
+  local n
+  for n in 1 2 3 4 5; do
+    /usr/bin/perl -e 'alarm shift; exec @ARGV' 180 git -C $REPO fetch -q origin v2 2>>$LOG && return 0
+    log "git fetch failed (try $n/5: network or DNS?)"
+    (( n < 5 )) && sleep $(( ${MEOWSIC_FETCH_WAIT:-60} * n ))
+  done
+  return 1
+}
+# health: "up <json>" or "DOWN (<why>)": no CA readable is not the same as a server that does not answer
+live_health() {
+  local h rc
+  [[ -n $CA ]] || { print -r -- "UNKNOWN (no readable CA: $STATE/meowsic-ca.pem is missing)"; return 1; }
+  h=$(curl -fsS --max-time 5 --cacert "$CA" https://localhost:5180/api/health 2>&1); rc=$?
+  if (( rc == 0 )); then print -r -- "up $h"; else print -r -- "DOWN (curl exit $rc: ${h[1,160]})"; return 1; fi
+}
+# which ~/Documents reads work from this context (macOS privacy): for the dry-run report only
+tcc_probe() {
+  local d=$HOME/Documents/Meowsic r=''
+  head -c 16 $d/meowsic.db >/dev/null 2>&1 && r+='zsh+head:read ' || r+='zsh+head:DENIED '
+  /usr/bin/python3 -c "import sys; open(sys.argv[1], 'rb').read(16)" $d/meowsic.db >/dev/null 2>&1 \
+    && r+='/usr/bin/python3:read ' || r+='/usr/bin/python3:DENIED '
+  /usr/bin/curl -s -o /dev/null --max-time 3 --cacert $d/certs/meowsic-ca.pem https://localhost:5180/api/health 2>/dev/null \
+    && r+='/usr/bin/curl --cacert Documents:read' || r+="/usr/bin/curl --cacert Documents:DENIED-or-failed($?)"
+  print -r -- "$r"
+}
+[[ -e $STATE/daily-fix.dry-run ]] && (( ! dry )) && { dry=1; log "dry-run switch on ($STATE/daily-fix.dry-run): this run is a dry run"; }
 
 # --- lock (mkdir is atomic; a lock whose pid is gone is stale) ---
 if ! mkdir $LOCK 2>/dev/null; then
@@ -57,9 +101,9 @@ log "start (dry=$dry) report $REPORT"
 # --- checks ---
 [[ -x $CLAUDE ]] || { log "FAIL: no claude at $CLAUDE"; notify "Failed" "claude not found"; exit 1; }
 [[ -d $REPO/.git ]] || { log "FAIL: no repo at $REPO"; notify "Failed" "repo not found"; exit 1; }
-CA=$HOME/Documents/Meowsic/certs/meowsic-ca.pem
-health=$(curl -fsS --max-time 5 --cacert $CA https://localhost:5180/api/health 2>/dev/null) || health=''
-log "live server: ${health:+up}${health:-DOWN (Claude will report it)}"
+hl=$(live_health) && health=${hl#up } || health=''
+log "live server: $hl"
+(( dry )) && log "~/Documents from here: $(tcc_probe)"
 
 FLAGS=(--permission-mode auto --permission-prompts none --output-format text
   --allowedTools 'Read' 'Edit' 'Write' 'Glob' 'Grep' 'Bash(git:*)' 'Bash(scripts/test-all:*)' 'Bash(scripts/test-smoke:*)'
@@ -67,7 +111,7 @@ FLAGS=(--permission-mode auto --permission-prompts none --output-format text
   --disallowedTools 'Bash(scripts/deploy:*)' 'Bash(*/scripts/deploy:*)' 'Bash(~/git/apps/meowsic/scripts/deploy:*)'
     'Bash(launchctl:*)' 'Bash(kill:*)' 'Bash(pkill:*)')
 
-extra="Today is $day. Live server health: ${health:-not answering}. Worktree branch: daily-fix/$stamp (base origin/v2)."
+extra="Today is $day. Live server health: ${health:-$hl}. Worktree branch: daily-fix-$stamp (base origin/v2). The Meowsic CA for curl --cacert: ${CA:-none readable}. You run from launchd: ~/Documents is not readable here (macOS privacy); use the live API."
 
 if (( dry )); then
   src=${0:A:h}/daily-fix.prompt.md
@@ -77,19 +121,31 @@ if (( dry )); then
   if [[ -n $src ]]; then cat $src; else git -C $REPO show origin/v2:scripts/daily-fix.prompt.md; fi
   print -- "\n$extra\n--- command (run in a fresh worktree of origin/v2, timeout ${TIMEOUT}s) ---"
   print -r -- "$CLAUDE -p \"<prompt>\" ${(q)FLAGS[@]}"
-  fb=$(cd ${0:A:h}/.. && /usr/bin/python3 scripts/feedback.py list --json 2>/dev/null) && \
+  fbs=${0:A:h}/feedback.py; [[ -f $fbs ]] || { fbs=$STATE/.feedback-$$.py; git -C $REPO show origin/v2:scripts/feedback.py >$fbs; }
+  fb=$(/usr/bin/python3 $fbs list --json 2>/dev/null) && \
     log "open feedback: $(print -r -- $fb | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d if isinstance(d,list) else d.get("items",d.get("feedback",[]))))' 2>/dev/null || print '?')" || \
     log "open feedback: not readable (server down?)"
-  if grep -rqE "Failed jobs|failed_jobs|failedJobs|jobs/failed" ${0:A:h}/../server/meowsic ${0:A:h}/../web/js 2>/dev/null; then log "failed-jobs log: present in this checkout"
-  else log "failed-jobs log: not in this checkout yet (the prompt falls back to /api/jobs + server.log)"; fi
+  [[ $fbs == $STATE/.feedback-* ]] && rm -f $fbs
+  fl=$(curl -fsS --max-time 5 --cacert "$CA" 'https://localhost:5180/api/failures?limit=100' 2>/dev/null) && \
+    log "failed-jobs log: $(print -r -- $fl | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); d=d if isinstance(d,list) else d.get("failures",d.get("items",[])); print(len(d), "row(s)")' 2>/dev/null || print '?')" || \
+    log "failed-jobs log: not on the live server yet (/api/failures; the prompt falls back to /api/jobs)"
+  # the worktree step that failed every day from 2026-11-30 (branch daily-fix/<stamp> vs a branch daily-fix):
+  # make it and remove it again
+  if fetch_retry; then
+    dwt=$REPO/.claude/worktrees/daily-fix-dry-$stamp
+    if git -C $REPO worktree add -q -b daily-fix-dry-$stamp $dwt origin/v2 >>$LOG 2>&1; then
+      log "worktree add: ok (branch daily-fix-dry-$stamp at $(git -C $dwt rev-parse --short HEAD)); removed again"
+      git -C $REPO worktree remove --force $dwt >>$LOG 2>&1; git -C $REPO branch -D daily-fix-dry-$stamp >>$LOG 2>&1
+    else log "worktree add: FAILED (see above)"; fi
+  else log "git fetch: FAILED after retries"; fi
   (( hold )) && { log "holding the lock ${hold}s"; sleep $hold; }
   log "dry run done"; exit 0
 fi
 
 # --- fresh worktree of origin/v2 ---
-git -C $REPO fetch -q origin v2 || { log "FAIL: git fetch"; notify "Failed" "git fetch failed"; exit 1; }
+fetch_retry || { log "FAIL: git fetch (5 tries; network or DNS?)"; notify "Failed" "git fetch failed"; exit 1; }
 WT=$REPO/.claude/worktrees/daily-fix-$stamp
-git -C $REPO worktree add -q -b daily-fix/$stamp $WT origin/v2 >>$LOG 2>&1 || { log "FAIL: worktree add"; notify "Failed" "worktree add failed"; exit 1; }
+git -C $REPO worktree add -q -b daily-fix-$stamp $WT origin/v2 >>$LOG 2>&1 || { log "FAIL: worktree add"; notify "Failed" "worktree add failed"; exit 1; }
 for d in server/.venv omr/.venv transcribe/.venv tests/e2e/node_modules; do
   [[ -e $REPO/$d && ! -e $WT/$d ]] && ln -s $REPO/$d $WT/$d
 done
@@ -123,7 +179,7 @@ rm -f $body
 # --- tidy the worktree when everything in it is pushed ---
 git -C $REPO fetch -q origin v2 2>/dev/null
 if [[ -z $(git -C $WT status --porcelain --untracked-files=no) ]] && git -C $WT merge-base --is-ancestor HEAD origin/v2; then
-  git -C $REPO worktree remove --force $WT >>$LOG 2>&1 && git -C $REPO branch -D daily-fix/$stamp >>$LOG 2>&1
+  git -C $REPO worktree remove --force $WT >>$LOG 2>&1 && git -C $REPO branch -D daily-fix-$stamp >>$LOG 2>&1
   log "worktree removed"
 else
   log "worktree kept (unpushed work): $WT"; print -- "- Unpushed work kept in $WT" >>$REPORT

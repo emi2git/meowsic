@@ -14,6 +14,12 @@
 #      (health's serverSha; refuses while a job is running unless --force)
 #   5. health check: /api/health answers, sha = HEAD, shell = web/sw.js's cache name, /sw.js serves it
 # Safe to run again: with nothing new it only re-checks (and restarts if an earlier run left old server code).
+# No ~/Documents reads when the server has /api/deploy/* (livestate.py): the quiet check, the DB backup and the
+# restart (the server re-executes itself, keeping its macOS privacy grants) all go over HTTPS, so it works from
+# launchd (scripts/daily-deploy), which macOS privacy (TCC) keeps out of ~/Documents. An older server: the files
+# and a fresh start.sh as before; then MEOWSIC_UNATTENDED=1 (daily-deploy) refuses before changing anything.
+# CA: $MEOWSIC_CA, else ~/Library/Application Support/Meowsic/meowsic-ca.pem (the server copies it there), else
+# ~/Documents/Meowsic/certs/meowsic-ca.pem.
 #
 #   scripts/deploy             deploy
 #   scripts/deploy --dry-run   say what would happen, change nothing
@@ -28,7 +34,14 @@ typeset -g SELF=${0:A}
 main() {
   local LIVE=${MEOWSIC_DEPLOY_LIVE:-$HOME/git/apps/meowsic} DATA=${MEOWSIC_DEPLOY_DATA:-$HOME/Documents/Meowsic}
   local PORT=${MEOWSIC_DEPLOY_PORT:-5180}
-  local CA=$HOME/Documents/Meowsic/certs/meowsic-ca.pem URL=https://localhost:$PORT
+  local CA=${MEOWSIC_CA:-} URL=${MEOWSIC_DEPLOY_URL:-https://localhost:$PORT} c
+  local unattended=${MEOWSIC_UNATTENDED:-0}
+  if [[ -z $CA ]]; then
+    for c in "$HOME/Library/Application Support/Meowsic/meowsic-ca.pem" "$HOME/Documents/Meowsic/certs/meowsic-ca.pem"; do
+      [[ -r $c ]] && head -c1 "$c" >/dev/null 2>&1 && { CA=$c; break; }
+    done
+    [[ -n $CA ]] || CA="$HOME/Documents/Meowsic/certs/meowsic-ca.pem"
+  fi
   local dry=0 check=0 force_restart=0 force=0 a
   for a in "$@"; do
     case $a in
@@ -40,6 +53,9 @@ main() {
   say() { print -- "deploy: $*"; }
   die() { print -u2 -- "deploy: REFUSED: $*"; exit 1; }
   health() { curl -fsS --max-time 4 --cacert "$CA" "$URL/api/health" 2>/dev/null; }
+  # the server's /api/deploy/* routes (livestate.py): POST, answers JSON; fails on any HTTP error
+  dpost() { local body=${3:-'{}'}; curl -fsS --max-time ${2:-60} --cacert "$CA" -X POST -H 'Content-Type: application/json' -d "$body" "$URL/api/deploy/$1" 2>/dev/null; }
+  has_live_routes() { curl -fsS -o /dev/null --max-time 4 --cacert "$CA" "$URL/api/deploy/quiet" 2>/dev/null; }
   field() { /usr/bin/python3 -c "import json,sys; print(json.load(sys.stdin).get('$1') or '')" 2>/dev/null; }
   sw_shell() { sed -nE "s/^const SHELL = '([^']+)'.*/\1/p" "$LIVE/web/sw.js"; }
 
@@ -50,7 +66,8 @@ main() {
   [[ $(git branch --show-current) == v2 ]] || die "the live checkout is not on branch v2"
   [[ -z $(git status --porcelain) ]] || { git status --short | head -20 >&2; die "the live tree is dirty (above); never edit or merge in the live folder"; }
 
-  git fetch -q origin v2
+  local ftry
+  for ftry in 1 2 3; do git fetch -q origin v2 && break; (( ftry == 3 )) && die "git fetch origin v2 failed 3 times (network / DNS?)"; sleep 30; done
   local old=$(git rev-parse HEAD) new=$(git rev-parse origin/v2)
   if [[ $old != $new ]]; then
     git merge-base --is-ancestor "$old" "$new" || die "origin/v2 is not a fast-forward of the live HEAD (${old[1,12]}); fix v2 in a worktree"
@@ -78,19 +95,33 @@ main() {
     local quiet=${SELF:h}/deploy_quiet.py qwhy
     [[ -f $quiet ]] || die "missing $quiet"
     # this Mac's own addresses (LAN, the Meowsic tailnet node; allowlist: env MEOWSIC_SELF_IPS) are found by the script
-    if (( dry )); then say "${$(/usr/bin/python3 "$quiet" "$DATA" --dry-run 2>&1 || print 'cannot check (a real run would refuse)')//$'\n'/; }"
-    elif qwhy=$(/usr/bin/python3 "$quiet" "$DATA" 2>&1); then say "quiet: no edit session; no user device active for 5 min"
+    if (( dry )); then say "${$(/usr/bin/python3 "$quiet" "$DATA" --url "$URL" --cacert "$CA" --dry-run 2>&1 || print 'cannot check (a real run would refuse)')//$'\n'/; }"
+    elif qwhy=$(/usr/bin/python3 "$quiet" "$DATA" --url "$URL" --cacert "$CA" 2>&1); then say "quiet: no edit session; no user device active for 5 min ${qwhy//$'\n'/; }"
     elif [[ $qwhy == deploy_quiet:* ]]; then die "${qwhy//$'\n'/; }"
     else die "the app is in use: ${qwhy//$'\n'/; }"; fi
   fi
+  # how the backup and the restart go: over HTTP when the running server has /api/deploy/* (no file access needed),
+  # else the old way (files + a fresh start.sh), which a launchd run can't do: refuse before changing anything
+  local via=files
+  [[ -n $h ]] && has_live_routes && via=server
+  if [[ $via == files ]] && (( unattended )) && { [[ $old != $new ]] || (( restart )); }; then
+    die "the running server has no /api/deploy routes (or does not answer), and launchd can't read ~/Documents: deploy by hand once (scripts/deploy)"
+  fi
+  say "backup + restart via: $via"
   if (( dry )); then say "dry run: nothing changed"; return 0; fi
 
   if [[ $old != $new ]] || (( restart )); then
-    local stamp=$(date +%Y%m%d-%H%M%S) dest
-    dest=$DATA/backups/pre-deploy-$stamp.db
-    mkdir -p "$DATA/backups"
-    /usr/bin/python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$DATA/meowsic.db" "$dest"
-    [[ -s $dest ]] || die "the DB backup failed ($dest)"
+    local stamp=$(date +%Y%m%d-%H%M%S) dest b
+    if [[ $via == server ]]; then
+      b=$(dpost backup 120) || die "the DB backup failed (POST /api/deploy/backup)"
+      dest=$(print -r -- "$b" | field file)
+      [[ -n $dest ]] || die "the DB backup failed ($b)"
+    else
+      dest=$DATA/backups/pre-deploy-$stamp.db
+      mkdir -p "$DATA/backups"
+      /usr/bin/python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$DATA/meowsic.db" "$dest"
+      [[ -s $dest ]] || die "the DB backup failed ($dest)"
+    fi
     say "DB backed up: $dest"
   fi
   if [[ $old != $new ]]; then git merge -q --ff-only "$new"; say "fast-forwarded to ${new[1,12]}"; fi
@@ -100,18 +131,28 @@ main() {
       local running=$(curl -fsS --max-time 4 --cacert "$CA" "$URL/api/jobs" | /usr/bin/python3 -c "import json,sys; print(sum(j.get('status') in ('running','queued') for j in json.load(sys.stdin)))" 2>/dev/null || print 0)
       (( running == 0 )) || die "$running job(s) running: the code is in place, run again when they finish (or --force)"
     fi
-    local pids=(${(f)"$(lsof -nP -iTCP:$PORT -sTCP:LISTEN -t 2>/dev/null || true)"}) p
-    for p in $pids; do
-      ps -o command= -p $p | grep -q -- '-m meowsic' || die "port $PORT is held by something else (pid $p): $(ps -o command= -p $p)"
-      kill $p 2>/dev/null || true
-    done
-    for p in $pids; do
-      local i=0; while kill -0 $p 2>/dev/null && (( i++ < 30 )); do sleep 0.5; done
-      if kill -0 $p 2>/dev/null; then kill -9 $p 2>/dev/null || true; fi
-    done
-    mkdir -p "$DATA/work"
-    (cd server && MEOWSIC_PORT=$PORT MEOWSIC_DATA=$DATA nohup ./start.sh >> "$DATA/work/server.log" 2>&1 &)
-    say "server restarted (log $DATA/work/server.log)"
+    if [[ $via == server ]]; then
+      # the server stops gracefully and re-executes itself (same pid, command line, log and privacy grants)
+      local was=$(print -r -- "$h" | field serverSha) r
+      r=$(dpost restart 10 "{\"force\": $( (( force )) && print true || print false )}") || die "POST /api/deploy/restart refused (a job running? use --force)"
+      local w=0 nh=''
+      while (( w++ < 120 )); do sleep 0.5; nh=$(health || true); [[ -n $nh && $(print -r -- "$nh" | field serverSha) == $(git rev-parse --short=12 HEAD) ]] && break; done
+      [[ -n $nh ]] || { print -u2 "deploy: FAILED: the server did not come back after its restart (was ${was:-?}; log $DATA/work/server.log)"; exit 1; }
+      say "server restarted in place (pid $(print -r -- "$r" | field pid))"
+    else
+      local pids=(${(f)"$(lsof -nP -iTCP:$PORT -sTCP:LISTEN -t 2>/dev/null || true)"}) p
+      for p in $pids; do
+        ps -o command= -p $p | grep -q -- '-m meowsic' || die "port $PORT is held by something else (pid $p): $(ps -o command= -p $p)"
+        kill $p 2>/dev/null || true
+      done
+      for p in $pids; do
+        local i=0; while kill -0 $p 2>/dev/null && (( i++ < 30 )); do sleep 0.5; done
+        if kill -0 $p 2>/dev/null; then kill -9 $p 2>/dev/null || true; fi
+      done
+      mkdir -p "$DATA/work"
+      (cd server && MEOWSIC_PORT=$PORT MEOWSIC_DATA=$DATA nohup ./start.sh >> "$DATA/work/server.log" 2>&1 &)
+      say "server restarted (log $DATA/work/server.log)"
+    fi
   fi
   do_check
 }

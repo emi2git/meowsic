@@ -5,7 +5,7 @@ Usage:
   feedback.py [list] [--all] [--json]          open feedback (New + In progress), oldest first; --all: every status
   feedback.py show <id> [--json]               one note with its history
   feedback.py set <id> <status> [--note "…"]   status: new | in_progress (progress) | fixed | wontfix
-Common: --server https://localhost:5180 (HTTPS checked against ~/Documents/Meowsic/certs/meowsic-ca.pem).
+Common: --server https://localhost:5180 (HTTPS checked against the Meowsic CA: $MEOWSIC_CA, ~/Library/Application Support/Meowsic/meowsic-ca.pem or ~/Documents/Meowsic/certs).
 
 Talks to the running Meowsic server's /api/feedback (the server keeps the history and the rules: Fixed / Won't fix
 lock a note against the user's edits and removal). Only local hosts are ever contacted (exit 4 otherwise).
@@ -23,7 +23,19 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-CA = Path.home() / 'Documents' / 'Meowsic' / 'certs' / 'meowsic-ca.pem'
+def _ca():
+    """$MEOWSIC_CA, else the copy launchd can read (the server puts it there), else the original in ~/Documents."""
+    import os
+    for p in (os.environ.get('MEOWSIC_CA'), Path.home() / 'Library' / 'Application Support' / 'Meowsic' / 'meowsic-ca.pem',
+              Path.home() / 'Documents' / 'Meowsic' / 'certs' / 'meowsic-ca.pem'):
+        try:
+            if p and Path(p).read_bytes(): return Path(p)
+        except OSError:
+            pass
+    return Path.home() / 'Documents' / 'Meowsic' / 'certs' / 'meowsic-ca.pem'
+
+
+CA = _ca()
 ALIASES = {'progress': 'in_progress', 'in-progress': 'in_progress', 'inprogress': 'in_progress', 'done': 'fixed',
            'wont-fix': 'wontfix', "won't-fix": 'wontfix', 'won’t-fix': 'wontfix'}
 STATUSES = ('new', 'in_progress', 'fixed', 'wontfix')

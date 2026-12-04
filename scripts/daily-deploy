@@ -7,21 +7,30 @@
 #   scripts/daily-deploy              real run
 #   scripts/daily-deploy --dry-run    checks + scripts/deploy --dry-run; changes nothing
 #   scripts/daily-deploy --hold N     (with --dry-run) hold the lock N seconds, to test the lock
+#   touch ~/Library/Application\ Support/Meowsic/daily-deploy.dry-run   every run (launchd too) is a dry run
+#     while that file exists (to test the launchd job with launchctl kickstart); delete it to deploy again.
 #
-# Lock: ~/Documents/Meowsic/daily-fix/.daily-deploy.lock. Log: ~/Library/Logs/meowsic-daily-deploy.log.
-# Report: a "Deploy" section appended to ~/Documents/Meowsic/daily-fix/YYYY-MM-DD.md. Notifies on success or failure.
+# Lock: ~/Library/Application Support/Meowsic/.daily-deploy.lock. Log: ~/Library/Logs/meowsic-daily-deploy.log.
+# Report: a "Deploy" section appended to ~/Library/Logs/Meowsic/daily-fix/YYYY-MM-DD.md (~/Documents/Meowsic/daily-fix
+# links there). Notifies on success or failure. Never reads ~/Documents (launchd can't): scripts/deploy asks the
+# server over HTTPS (MEOWSIC_UNATTENDED=1: it refuses what would need the files).
 # Self-contained on purpose: launchd runs the origin/v2 copy (git show), so it works before the first deploy.
 emulate -L zsh
 setopt pipe_fail no_unset
 zmodload zsh/datetime
 
 REPO=${MEOWSIC_REPO:-$HOME/git/apps/meowsic}
-OUT=$HOME/Documents/Meowsic/daily-fix
-LOG=$HOME/Library/Logs/meowsic-daily-deploy.log
-LOCK=$OUT/.daily-deploy.lock
+# Nothing here may live in ~/Documents: macOS privacy (TCC) keeps launchd jobs out of it (2026-11-30 .. 12-04 every
+# run failed on it). Reports: ~/Library/Logs/Meowsic/daily-fix (~/Documents/Meowsic/daily-fix links there);
+# lock + dry-run switch + the CA copy: ~/Library/Application Support/Meowsic.
+STATE=${MEOWSIC_STATE_DIR:-$HOME/Library/Application Support/Meowsic}
+OUT=${MEOWSIC_DAILY_OUT:-$HOME/Library/Logs/Meowsic/daily-fix}
+LOG=${MEOWSIC_DAILY_LOG:-$HOME/Library/Logs/meowsic-daily-deploy.log}
+LOCK=$STATE/.daily-deploy.lock
 RETRY=${MEOWSIC_DEPLOY_RETRY:-900}
 UNTIL_HOUR=5
 export MEOWSIC_SELF_IPS=${MEOWSIC_SELF_IPS:-100.74.199.55}
+export MEOWSIC_UNATTENDED=1
 export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 dry=0 hold=0
@@ -35,9 +44,45 @@ while (( $# )); do
   shift
 done
 
-mkdir -p $OUT ${LOG:h}
+mkdir -p $OUT $STATE ${LOG:h}
 log() { local l="$(strftime '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS) [$$] $*"; print -r -- "$l" >>$LOG; [[ /dev/fd/1 -ef $LOG ]] || print -r -- "$l"; }
 notify() { /usr/bin/osascript -e "display notification \"${2//\"/\'}\" with title \"Meowsic daily deploy\" subtitle \"${1//\"/\'}\"" >/dev/null 2>&1 || true; }
+# the Meowsic CA, readable from launchd (the server copies it out of ~/Documents: livestate.mirror_ca)
+CA=${MEOWSIC_CA:-}
+if [[ -z $CA ]]; then
+  for c in "$STATE/meowsic-ca.pem" "$HOME/Documents/Meowsic/certs/meowsic-ca.pem"; do
+    [[ -r $c ]] && head -c1 "$c" >/dev/null 2>&1 && { CA=$c; break; }
+  done
+fi
+export MEOWSIC_CA=$CA
+# git fetch with retries: a Mac just awake may have no DNS yet (2026-12-03: "Resolving timed out" for 15 min)
+fetch_retry() {
+  local n
+  for n in 1 2 3 4 5; do
+    /usr/bin/perl -e 'alarm shift; exec @ARGV' 180 git -C $REPO fetch -q origin v2 2>>$LOG && return 0
+    log "git fetch failed (try $n/5: network or DNS?)"
+    (( n < 5 )) && sleep $(( ${MEOWSIC_FETCH_WAIT:-60} * n ))
+  done
+  return 1
+}
+# health: "up <json>" or "DOWN (<why>)": no CA readable is not the same as a server that does not answer
+live_health() {
+  local h rc
+  [[ -n $CA ]] || { print -r -- "UNKNOWN (no readable CA: $STATE/meowsic-ca.pem is missing)"; return 1; }
+  h=$(curl -fsS --max-time 5 --cacert "$CA" https://localhost:5180/api/health 2>&1); rc=$?
+  if (( rc == 0 )); then print -r -- "up $h"; else print -r -- "DOWN (curl exit $rc: ${h[1,160]})"; return 1; fi
+}
+# which ~/Documents reads work from this context (macOS privacy): for the dry-run report only
+tcc_probe() {
+  local d=$HOME/Documents/Meowsic r=''
+  head -c 16 $d/meowsic.db >/dev/null 2>&1 && r+='zsh+head:read ' || r+='zsh+head:DENIED '
+  /usr/bin/python3 -c "import sys; open(sys.argv[1], 'rb').read(16)" $d/meowsic.db >/dev/null 2>&1 \
+    && r+='/usr/bin/python3:read ' || r+='/usr/bin/python3:DENIED '
+  /usr/bin/curl -s -o /dev/null --max-time 3 --cacert $d/certs/meowsic-ca.pem https://localhost:5180/api/health 2>/dev/null \
+    && r+='/usr/bin/curl --cacert Documents:read' || r+="/usr/bin/curl --cacert Documents:DENIED-or-failed($?)"
+  print -r -- "$r"
+}
+[[ -e $STATE/daily-deploy.dry-run ]] && (( ! dry )) && { dry=1; log "dry-run switch on ($STATE/daily-deploy.dry-run): this run is a dry run"; }
 
 if ! mkdir $LOCK 2>/dev/null; then
   op=$(<$LOCK/pid 2>/dev/null)
@@ -55,9 +100,11 @@ day=$(strftime '%Y-%m-%d' $start); stamp=$(strftime '%Y%m%d-%H%M' $start)
 REPORT=$OUT/$day.md
 section() { print -- "\n## Deploy $(strftime '%H:%M' $start)\n" >>$REPORT; for l in "$@"; do print -r -- "- $l" >>$REPORT; done; }
 fail() { log "FAIL: $1"; section "FAILED: $1" "Log: $LOG"; notify "Failed" "$1"; exit 1; }
-log "start (dry=$dry)"
+log "start (dry=$dry) report $REPORT"
+log "live server: $(live_health)"
+(( dry )) && log "~/Documents from here: $(tcc_probe)"
 
-git -C $REPO fetch -q origin v2 || fail "git fetch origin v2"
+fetch_retry || fail "git fetch origin v2 (5 tries; network or DNS?)"
 live=$(git -C $REPO rev-parse HEAD) new=$(git -C $REPO rev-parse origin/v2)
 if [[ $live == $new ]]; then
   log "live is at origin/v2 (${new[1,12]}): nothing to deploy"

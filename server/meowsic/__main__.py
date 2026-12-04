@@ -2,6 +2,7 @@
 import argparse
 import logging
 import os
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -20,4 +21,13 @@ logging.basicConfig(handlers=[logging.FileHandler(log), logging.StreamHandler()]
 
 cert, key = os.environ.get('MEOWSIC_CERT'), os.environ.get('MEOWSIC_KEY')
 tls = dict(ssl_certfile=cert, ssl_keyfile=key) if cert and key else {}
-uvicorn.run(create_app(a.data), host=a.host, port=a.port, log_config=None, **tls)
+from . import livestate  # noqa: E402
+
+app = create_app(a.data)
+app.state.restartable = True
+# timeout_graceful_shutdown: a restart (POST /api/deploy/restart) never waits for ever on an open connection
+livestate.SERVER = uvicorn.Server(uvicorn.Config(app, host=a.host, port=a.port, log_config=None, timeout_graceful_shutdown=10, **tls))
+livestate.SERVER.run()
+if livestate.RESTART.is_set():
+    logging.getLogger('meowsic').info('restart: re-executing %s', sys.orig_argv)
+    livestate.reexec()
