@@ -79,7 +79,7 @@ def test_export(library, tmp_path):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     rep = json.loads((out / 'report.json').read_text())
-    assert rep['verify'] == {'ok': True, 'mismatch': [], 'foreignKeyErrors': 0}
+    assert rep['verify'] == {'ok': True, 'mismatch': [], 'foreignKeyErrors': 0, 'rerunSafe': True}
     assert rep['tables']['item']['rows'] == 5 and rep['tables']['sheet_page']['rows'] == 2 and rep['tables']['chord_chart']['rows'] == 2
     assert 'edit_session' not in rep['tables'] and not rep['files']['missing'] and not rep['oversize']
     man = json.loads((out / 'r2-manifest.json').read_text())
@@ -275,6 +275,78 @@ def test_export_into_the_cloud_d1_schema(library, tmp_path):
     assert {'feedback', 'failure'} <= set(rep['tables']) or not any(t in ('feedback', 'failure') for t in rep['tables'])
     man = json.loads((tmp_path / 'o' / 'r2-manifest.json').read_text())
     assert all(m['key'] == f'items/{m["item"]}/{m["name"]}' for m in man)
+
+
+def test_export_is_safe_to_rerun(library, tmp_path):
+    """data-000.sql empties only the tables the export fills; applying all files twice, or stopping halfway and then
+    running them all, ends in exactly the export's rows (sqlite, the cloud schema + a setup admin row)."""
+    out = tmp_path / 'o'
+    rep = ex.export(library, out, per_file=3)
+    assert rep['verify']['ok'] and rep['verify']['rerunSafe'], rep['verify']
+    files = rep['sqlFiles']
+    assert files[0] == 'd1/data-000.sql' and len(files) > 6
+    wipe = (out / files[0]).read_text()
+    assert not any(f'"{t}"' in wipe for t in ex.NEVER_WIPE) and wipe.count('DELETE FROM') == len(rep['tables'])
+    assert wipe.index('"item_file"') < wipe.index('"item"')  # children first
+
+    def load(runs):
+        c = sqlite3.connect(':memory:')
+        for f in ex.default_cloud_schema(): c.executescript(f.read_text())
+        c.execute("INSERT INTO users(email, role, status, created_at, note) VALUES ('owner@example.com', 'admin', 'active', 0, 'owner')")
+        c.execute('PRAGMA foreign_keys = ON')
+        for run in runs:
+            for f in run: c.executescript(f'BEGIN; {(out / f).read_text()} COMMIT;')
+        return c
+    want = {t: (r['rows'], r['digest']) for t, r in rep['tables'].items()}
+    for runs in ([files], [files, files], [files[:5], files]):
+        c = load(runs)
+        assert {t: cs.table_digest(c, t, r['columns']) for t, r in rep['tables'].items()} == want
+        assert c.execute("SELECT role FROM users").fetchall() == [('admin',)]
+        assert not c.execute('PRAGMA foreign_key_check').fetchall()
+        c.close()
+
+
+def test_export_refuses_a_non_empty_out(library, tmp_path):
+    out = tmp_path / 'o'
+    out.mkdir(); (out / 'old.sql').write_text('x')
+    with pytest.raises(Fatal, match='not empty'): ex.export(library, out)
+    assert [p.name for p in out.iterdir()] == ['old.sql']
+
+
+@pytest.mark.skipif(not wrangler(), reason='wrangler 4 is not on this Mac (npx cache)')
+def test_rerun_into_local_d1(library, tmp_path):
+    """The cutover loop on a fresh local D1 (wrangler, real migrations + the setup admin row): once, twice, and
+    stopped after file 5 then the whole loop again: the same rows each time, the admin row and d1_migrations kept."""
+    mig = ex.default_cloud_schema()
+    out = tmp_path / 'o'
+    rep = ex.export(library, out, per_file=3)
+    assert len(rep['sqlFiles']) > 6
+    env = {**os.environ, 'WRANGLER_SEND_METRICS': 'false', 'CI': '1'}
+
+    def w(st, *a):
+        r = subprocess.run([wrangler(), 'd1', *a, '--local', '--config', str(cfg), '--persist-to', str(st)], env=env, cwd=tmp_path,
+                           capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+        return r.stdout
+
+    def counts(st):
+        q = 'SELECT ' + ', '.join(f'(SELECT COUNT(*) FROM "{t}") AS "{t}"' for t in [*rep['tables'], 'users', 'd1_migrations'])
+        return json.loads(w(st, 'execute', 'DB', '--json', '--command', q))[0]['results'][0]
+    cfg = tmp_path / 'wrangler.toml'
+    cfg.write_text('name = "meowsic-rerun-test"\ncompatibility_date = "2026-01-01"\n[[d1_databases]]\nbinding = "DB"\n'
+                   'database_name = "meowsic-rerun"\ndatabase_id = "00000000-0000-0000-0000-000000000000"\n'
+                   f'migrations_dir = "{mig[0].parent}"\n')
+    results = []
+    for runs in ([1], [1, 1], ['stop5', 1]):
+        st = tmp_path / f'st{len(results)}'
+        w(st, 'migrations', 'apply', 'DB')
+        w(st, 'execute', 'DB', '--command', "INSERT OR IGNORE INTO users(email, role, status, created_at, note) "
+                                              "VALUES ('owner@example.com', 'admin', 'active', 0, 'owner')")
+        for r in runs:
+            for f in (rep['sqlFiles'][:5] if r == 'stop5' else rep['sqlFiles']): w(st, 'execute', 'DB', '--file', str(out / f))
+        results.append(counts(st))
+    want = {**{t: r['rows'] for t, r in rep['tables'].items()}, 'users': 1, 'd1_migrations': len(mig)}
+    assert results == [want] * 3, results
 
 
 # ---------- never pay: R2 caps (cloud/src/meter.js) ----------

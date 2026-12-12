@@ -13,9 +13,11 @@ is read from the D1 meter (`--meter-d1 <database>`, same --local / --remote / --
 `--apply` then also updates (bytes + Class A of what was uploaded); without it the usage is taken from
 --current-bytes / --current-class-a (default 0, said so). --remote needs --meter-d1.
 
-Refuses ~/Documents/Meowsic itself (copy it first: `cp -c -R ~/Documents/Meowsic /tmp/meowsic-copy`; the copy must not be
+Refuses ~/Documents/Meowsic itself (copy it first into a `mktemp -d` folder, mac/SETUP.md §5; the copy must not be
 in use). Reads the copy read-only. Writes into --out:
+  d1/data-000.sql      DELETE FROM each table the export fills (children first); never setup tables (users, r2_*, …)
   d1/data-001.sql …    INSERT per row, foreign-key order, no BEGIN/COMMIT (D1-safe): `wrangler d1 execute <db> --file …`
+                       Safe to re-run: applying data-000 … data-NNN again (after a failure, or twice) gives the same rows.
   d1/tables/<t>.json   the same rows as JSON (for an import through the Worker instead)
   r2-manifest.json     [{key, path, size, sha256, contentType}] for every file to upload (path relative to --data)
   d1/mac-schema.sql    the Mac's CREATE statements of the exported tables (reference for the cloud migrations)
@@ -81,7 +83,7 @@ def stop_open_jobs(cols, rows):
     return out
 
 
-def export(data: Path, out: Path, cloud_schema=DEFAULT) -> dict:
+def export(data: Path, out: Path, cloud_schema=DEFAULT, per_file=2000) -> dict:
     """cloud_schema: the D1 schema files to map onto (default: this checkout's cloud/migrations/*.sql); None or []
     = keep the Mac's own tables and columns (mac-schema.sql)."""
     if cloud_schema is DEFAULT: cloud_schema = default_cloud_schema()
@@ -126,7 +128,9 @@ def export(data: Path, out: Path, cloud_schema=DEFAULT) -> dict:
             import hashlib
             report['tables']['item_file'] = {'from': 'items/ files', 'rows': len(rows), 'columns': cols,
                                              'digest': hashlib.sha256('\n'.join(sorted(repr(r) for r in rows)).encode()).hexdigest()}
-        files = cs.write_sql_files(out / 'd1', 'data', stmts)
+        wiped = [t for t in report['tables'] if t in NEVER_WIPE]
+        if wiped: raise Fatal(f'the export would write setup tables {wiped}: refusing (data-000.sql would clear them)')
+        files = [write_wipe(out / 'd1', list(report['tables'])), *cs.write_sql_files(out / 'd1', 'data', stmts, per_file)]
         # the Mac's own CREATE statements of the exported tables (some tables are made by modules, not schema.sql):
         # the schema the verify step loads when no cloud schema is given, and a reference for the cloud migrations
         names = {t for t, _, _ in tables}
@@ -140,6 +144,20 @@ def export(data: Path, out: Path, cloud_schema=DEFAULT) -> dict:
     report['verify'] = verify(out, report, cloud_schema)
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1))
     return report
+
+
+# tables made at setup or by the Worker itself: data-000.sql never clears them (the export never writes them)
+NEVER_WIPE = {'d1_migrations', 'users', 'devices', 'visits', 'access_requests', 'rate', 'email_log', 'cloud_meta',
+              'r2_usage', 'r2_stored', 'r2_gone', 'job_input', 'job_output', 'edit_draft', '_cf_KV', '_cf_METADATA'}
+
+
+def write_wipe(d1: Path, tables: list[str]) -> Path:
+    """data-000.sql: empty exactly the tables the export fills, children first (reverse insert order), so running
+    data-000 … data-NNN again (after a failure halfway, or twice) always ends in the same rows."""
+    p = d1 / 'data-000.sql'
+    p.write_text('\n'.join(['PRAGMA defer_foreign_keys = true;', *(f'DELETE FROM {cs.ident(t)};' for t in reversed(tables))]) + '\n',
+                 encoding='utf-8')
+    return p
 
 
 def r2_manifest(c, data: Path):
@@ -181,14 +199,16 @@ def verify(out: Path, report: dict, cloud_schema=None) -> dict:
         for f in (cloud_schema or [out / 'd1' / 'mac-schema.sql']):
             c.executescript(Path(f).read_text())
         c.execute('PRAGMA foreign_keys = ON')
-        for f in report['sqlFiles']:
-            c.executescript(f'BEGIN; {(out / f).read_text(encoding="utf-8")} COMMIT;')
-        bad = []
-        for t, r in report['tables'].items():
-            n, dig = cs.table_digest(c, t, r['columns'])
-            if (n, dig) != (r['rows'], r['digest']): bad.append(t)
-        fk = c.execute('PRAGMA foreign_key_check').fetchall()
-        return {'ok': not bad and not fk, 'mismatch': bad, 'foreignKeyErrors': len(fk)}
+        bad, fk = [], []
+        # once, then again after stopping halfway, then the whole loop again: each must end in exactly the export's rows
+        for run in (report['sqlFiles'], report['sqlFiles'][:max(1, len(report['sqlFiles']) // 2)] + report['sqlFiles']):
+            for f in run:
+                c.executescript(f'BEGIN; {(out / f).read_text(encoding="utf-8")} COMMIT;')
+            for t, r in report['tables'].items():
+                n, dig = cs.table_digest(c, t, r['columns'])
+                if (n, dig) != (r['rows'], r['digest']) and t not in bad: bad.append(t)
+            fk += c.execute('PRAGMA foreign_key_check').fetchall()
+        return {'ok': not bad and not fk, 'mismatch': bad, 'foreignKeyErrors': len(fk), 'rerunSafe': not bad}
     finally:
         c.close()
 
@@ -305,6 +325,7 @@ def main(argv=None):
     e.add_argument('--out', required=True)
     e.add_argument('--cloud-schema', nargs='*', help='D1 schema files (default: cloud/migrations/*.sql of this checkout)')
     e.add_argument('--mac-schema', action='store_true', help="keep the Mac's own tables / columns (no cloud schema)")
+    e.add_argument('--per-file', type=int, default=2000, help='INSERTs per data-NNN.sql (default 2000)')
     u = sub.add_parser('upload')
     u.add_argument('--out', required=True)
     u.add_argument('--bucket', required=True)
@@ -321,7 +342,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'export':
-            rep = export(Path(a.data), Path(a.out), None if a.mac_schema else (a.cloud_schema or DEFAULT))
+            rep = export(Path(a.data), Path(a.out), None if a.mac_schema else (a.cloud_schema or DEFAULT), a.per_file)
             rp = Path(a.out) / 'report.json'
             full = json.loads(rp.read_text()); full['data'] = str(Path(a.data).resolve()); rp.write_text(json.dumps(full, ensure_ascii=False, indent=1))
             print(json.dumps({'tables': {t: r['rows'] for t, r in rep['tables'].items()}, 'files': rep['files']['count'],

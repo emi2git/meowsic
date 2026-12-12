@@ -63,15 +63,20 @@ launchctl print gui/$(id -u)/com.emi.meowsic-mac-helper | grep -E 'state|last ex
 
 ## 5. Migration at cutover (the user runs it; never on the live folder itself)
 ```sh
-cp -c -R ~/Documents/Meowsic /tmp/meowsic-copy          # quit / stop using the app first; APFS clone, instant
+W=$(mktemp -d -t meowsic-migrate); echo "$W"              # a fresh, empty folder for the copy and the export
+cp -c -R ~/Documents/Meowsic "$W/copy"                    # quit / stop using the app first; APFS clone, instant
 cd ~/git/apps/meowsic
-server/.venv/bin/python mac/export_to_cloud.py export --data /tmp/meowsic-copy --out /tmp/meowsic-export
-                                                         # (onto cloud/migrations) must print "verify": {"ok": true}; read report.json notes / oversize
-cd cloud && for f in /tmp/meowsic-export/d1/data-*.sql; do npx wrangler d1 execute <db name> --remote --file "$f" || break; done; cd ..
-server/.venv/bin/python mac/export_to_cloud.py upload --out /tmp/meowsic-export --bucket <bucket>                    # dry run: the commands
-server/.venv/bin/python mac/export_to_cloud.py upload --out /tmp/meowsic-export --bucket <bucket> --apply --remote --config cloud/wrangler.toml
-rm -rf /tmp/meowsic-copy /tmp/meowsic-export            # after checking the app in the cloud
+server/.venv/bin/python mac/export_to_cloud.py export --data "$W/copy" --out "$W/export"
+                                                         # (onto cloud/migrations) must print "verify": {"ok": true, …}; read report.json notes / oversize
+cd cloud && for f in "$W"/export/d1/data-*.sql; do npx wrangler d1 execute <db name> --remote --file "$f" || break; done; cd ..
+server/.venv/bin/python mac/export_to_cloud.py upload --out "$W/export" --bucket <bucket>                    # dry run: the plan + commands
+server/.venv/bin/python mac/export_to_cloud.py upload --out "$W/export" --bucket <bucket> --apply --remote --meter-d1 <db name> --config cloud/wrangler.toml
+rm -rf "$W"                                               # after checking the app in the cloud
 ```
+If a file fails, fix the cause and rerun the whole loop; it is safe (data-000.sql first empties only the tables the
+export fills, never users / r2_* / d1_migrations, so every run ends in the same rows). A rerun of the upload overwrites
+the same keys; it counts the bytes again in the R2 meter until the daily reconcile corrects it (over, never under).
+`--out` must be a new or empty folder (the exporter refuses anything else).
 
 ## 6. Restore drill (local only)
 ```sh
