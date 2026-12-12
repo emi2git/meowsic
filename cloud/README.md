@@ -142,11 +142,21 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
 | `GET /api/failures`, `POST /api/failures/{id}/retry` | |
 | `GET /api/admin/usage` | new, admin only (incl. `r2`: the R2 meter) |
 
-**(b) the browser engine (M-PY, Pyodide)** — the Worker answers `501 {engine: true, detail}` until the engine handles
-them in the page: `POST /api/items/{id}/editnotes`, `…/editnotes/preview`, `…/editnotes/clip` (Edit notes),
-`GET/POST …/simplepiano[/preview]`, `GET/POST …/check` (Check bars), `…/lyrics[/preview|/sheet]`,
-`GET …/score-chords`, `POST …/credit`. Also the XML touches the Mac did on save: `keep_header` on PUT musicxml and the
-lyrics carry on revert (`scorecarry.py`) — the engine applies them before it PUTs.
+**(b) the browser engine (M-PY, Pyodide)** — the page answers these itself (`web/js/engine/editlocal.js`: Edit notes;
+`web/js/engine/local.js`: the rest) when the store's engine mode is 'browser' (the cloud). The Worker answers
+`501 {engine: true, detail}` if a page without the engine sends one: `POST /api/items/{id}/editnotes[/preview|/clip]`
+(Edit notes), `POST …/simplepiano[/preview]` (Simple piano), `POST …/check` (Check bars: Looks right / Use other reading /
+Mark all), `GET/POST …/lyrics[/preview]` (lyrics by hand), `GET …/score-chords` (chords from notes, the ukulele panel).
+Their reads stay in the Worker (`src/engineapi.js`, D1 / R2 only, no XML work): `GET …/simplepiano` (defaults; `main`
+off: main note only is a Mac job) and `GET …/check` (the kept check.json with page picture urls, or `{none}`).
+A save = GET MusicXML + ETag → the engine → `PUT …/musicxml` with `If-Match` (412 → the same settings made again on the
+score as it is now; 423 lock respected), `X-Meowsic-What` (the Activities detail, counts only) and `X-Meowsic-Act`
+(`simple-piano` · `bar-check` · `lyrics-fit` · `edit-notes`: the Activities type and title, as the Mac's; each its own
+row with a 24 h Undo). "Save as new version" = `POST /api/items {fromItemId, musicxmlText, version, note, made}`
+(`made`: `simple-piano` | `lyrics-fit` adds the Mac's tag, Simple piano / Lyrics added). Check bars decisions are not
+written back into check.json in the cloud (the MusicXML's own list of bars still to check is what counts). Also the XML
+touches the Mac did on save: `keep_header` on PUT musicxml and the lyrics carry on revert (`scorecarry.py`) — the
+engine applies them before it PUTs.
 
 **(c) Mac only for now** — `501 {macOnly: true, feature, detail}`, shown as a toast (store.js `meowsic-notice`, or the
 view's own error toast): `/api/photos/*` (Add sheet music from Photos), `/api/organize*`, `/api/completeinfo*`,

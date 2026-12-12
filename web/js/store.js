@@ -52,6 +52,12 @@ async function api(method, path, body, { queue = true } = {}) {
   const opts = { method, headers: editSession ? { 'X-Edit-Session': editSession } : {} };
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   try {
+    // engine mode 'browser' (the cloud): the score features the Mac computes run in this browser (engine/local.js)
+    if (engineMode() === 'browser' && /^\/items\/[^/]+\/(lyrics|simplepiano|check|score-chords)\b/.test(path)) {
+      const { localRoute } = await import('./engine/local.js');
+      const h = localRoute(method, path);
+      if (h) return await h(body);
+    }
     const r = await fetch('/api' + path, opts);
     if (r.headers.get('X-Meowsic-Offline')) throw new Error('offline'); // the service worker: no network and nothing cached
     if (!r.ok) { const b = await r.json().catch(() => ({})); throw Object.assign(new Error(b.detail || `Request failed (${r.status})`), { status: r.status, budget: b.budget }); }

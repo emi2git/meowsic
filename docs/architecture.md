@@ -62,9 +62,11 @@ editnotes.js post(path) ── engine mode 'mac' ────► Mac: editnotes_
   Save = apply on the base, PUT with the base's ETag; 412 → `editmerge.rebase` onto the score now, PUT with its ETag;
   edits that can't merge → the full edit as a new version "<title> (my edits)" (as on the Mac). The PUT carries
   `X-Meowsic-What` (URI-encoded words for the Activities row).
-- Also exposed by the engine (not wired in the UI yet): lyrics by hand (`lyrics_melody` / `lyrics_apply`), Simple piano
-  without "main note only" (`simplepiano_preview`; main note needs music21, Mac-only), the ukulele panel's chords
-  (`score_chords`), Check bars' bar fix (`check_bar`).
+- Also run in the engine (`web/js/engine/local.js`, engine mode 'browser'): lyrics by hand (`lyrics_melody` /
+  `lyrics_apply`), Simple piano without "main note only" (`simplepiano_preview`; main note needs music21: a Mac job in
+  the cloud), the ukulele panel's chords (`score_chords`), Check bars (`check_bar`). Their saves are PUT + If-Match with
+  `X-Meowsic-Act` (the Activities type), so each has its own 24 h Undo; reads (Simple piano defaults, the kept check
+  data) stay in the store (`cloud/src/engineapi.js`).
 - Mac-only: anything with models or native tools (transcribe, OMR, sing, tag AI, lyrics from a sheet's OMR, Simple
   piano's main note via music21, MIDI export, the arrangements in arrange.py).
 - Timings (M-series Mac): Pyodide cold start ~0.6 s + modules ~0.1 s (Chrome and Node); an edit on a 64-bar piano score

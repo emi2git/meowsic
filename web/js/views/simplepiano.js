@@ -7,8 +7,12 @@
 // Save into this score (the file before stays in .history, Activities can undo it) or as a new "Simple piano" version.
 import { $, toast, unsaved } from '../ui.js';
 import { go } from '../app.js';
+import { engineMode } from '../store.js';
+import { localApi } from '../engine/local.js';
 
-const api = (path, body) => fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+// engine mode 'browser' (the cloud): preview / save run in this browser (engine/local.js); the defaults come from the store
+const api = (path, body) => (body && engineMode() === 'browser' && localApi('POST', path, body)) || macApi(path, body);
+const macApi = (path, body) => fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
   .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : j.detail?.message || `Failed (${r.status})`); return j; });
 
 const TOGGLES = [

@@ -12,6 +12,7 @@ import * as files from './files.js';
 import * as edit from './editsafe.js';
 import * as jobs from './jobs.js';
 import * as mac from './mac.js';
+import * as engineApi from './engineapi.js';
 import { listActivity, undo, logEvent, finalize } from './undo.js';
 import { notInCloud } from './maconly.js';
 import { page, esc } from './html.js';
@@ -46,6 +47,8 @@ const API = [
   r('GET', `/api/items/${ID}/musicxml`, ({ request, env, m }) => scores.getMusicXml(request, env, d(m[1]))),
   r('PUT', `/api/items/${ID}/musicxml`, ({ request, env, m }) => scores.putMusicXml(request, env, d(m[1]))),
   r('POST', `/api/items/${ID}/musicxml/revert`, ({ request, env, m }) => scores.revertMusicXml(request, env, d(m[1]))),
+  r('GET', `/api/items/${ID}/simplepiano`, ({ env, m }) => engineApi.simplePianoInfo(env, d(m[1]))),
+  r('GET', `/api/items/${ID}/check`, ({ env, m }) => engineApi.getCheck(env, d(m[1]))),
   r('GET', `/api/items/${ID}/editsession`, ({ env, m }) => edit.getSession(env, d(m[1]))),
   r('POST', `/api/items/${ID}/editsession`, ({ request, env, m }) => edit.startSession(request, env, d(m[1]))),
   r('POST', `/api/items/${ID}/editsession/end`, ({ request, env, m }) => edit.endSession(request, env, d(m[1]))),

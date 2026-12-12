@@ -61,6 +61,16 @@ function what(request) {
   try { return decodeURIComponent(request.headers.get('x-meowsic-what') || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 300); } catch { return ''; }
 }
 
+// X-Meowsic-Act (from the browser engine): which feature saved, so the Activities row reads as on the Mac
+// (simplepiano_api / barcheck_api / lyrics_api record_undo types). Anything else is a note edit.
+export const ACTS = {
+  'edit-notes': 'Edited notes', 'simple-piano': 'Simple piano', 'bar-check': 'Checked a bar', 'lyrics-fit': 'Fitted lyrics', credit: 'Credits',
+};
+function act(request) {
+  const a = String(request.headers.get('x-meowsic-act') || '').trim();
+  return Object.hasOwn(ACTS, a) ? a : 'edit-notes';
+}
+
 async function keepHistory(env, id, name, text) {
   const key = `history/${id}/${now()}-${crypto.randomUUID().slice(0, 8)}-${name}`;
   await env.FILES.put(key, text, { httpMetadata: { contentType: XML_TYPE } });
@@ -94,8 +104,10 @@ export async function putMusicXml(request, env, id) {
   let activity = null;
   if (before) {
     const beforeSha = await sha256Hex(curText);
-    activity = await recordUndo(env, 'edit-notes', { op: 'musicxml', id, title: it.title, file: name, before, beforeSha, afterSha: put.sha },
-      `Edited notes: ${it.title}`, what(request) || 'Notes saved; Undo puts back the score as it was before', { group: `xml:${id}`, window: 10 * 60_000 });
+    const a = act(request);
+    activity = await recordUndo(env, a, { op: 'musicxml', id, title: it.title, file: name, before, beforeSha, afterSha: put.sha },
+      `${ACTS[a]}: ${it.title}`, what(request) || 'Notes saved; Undo puts back the score as it was before',
+      a === 'edit-notes' ? { group: `xml:${id}`, window: 10 * 60_000 } : {});
   }
   return json({ ok: true, item: await getItem(env, id), musicxml: name, musicxmlOriginal: orig || null, staves, etag: put.obj.httpEtag, activity }, 200, { ETag: put.obj.httpEtag });
 }
@@ -130,6 +142,8 @@ export async function restoreHistory(env, step) {
   await env.DB.prepare('UPDATE item SET updated_at=? WHERE id=?').bind(now(), step.id).run();
 }
 
+const MADE = { 'simple-piano': { tag: 'Simple piano', act: 'simple-piano' }, 'lyrics-fit': { tag: 'Lyrics added', act: 'lyrics-fit' } };
+
 /** POST /api/items {fromItemId, musicxmlText, version?, title?, note?, artist?}: a new version of a score (items._version_of). */
 export async function newVersionFromText(env, body, session) {
   const src = await mustItem(env, String(body.fromItemId));
@@ -141,14 +155,16 @@ export async function newVersionFromText(env, body, session) {
   const note = String(body.note || `${version} version`).trim().slice(0, 200);
   const t = now();
   const groupId = src.groupId || uid('g');
+  // what made it (the browser engine's Simple piano / lyrics by hand, as their Mac endpoints): its tag + Activities type
+  const made = Object.hasOwn(MADE, body.made) ? MADE[body.made] : null;
   const it = { id: uid('m'), kind: 'score', title: String(body.title || '').trim().slice(0, 300) || src.title, artist: String(body.artist || '').trim() || src.artist || '',
-    album: src.album || '', tags: (src.tags || []).filter((x) => !['Verified', 'Hands moved', 'Notes edited', 'Simple piano'].includes(x)), createdAt: t, updatedAt: t, originAt: t,
+    album: src.album || '', tags: [...(src.tags || []).filter((x) => !['Verified', 'Hands moved', 'Notes edited', 'Simple piano', 'Lyrics added'].includes(x)), ...(made ? [made.tag] : [])], createdAt: t, updatedAt: t, originAt: t,
     version, source: `From the score “${src.title}”${note ? `, ${note}` : ''}`, groupId, key: src.key || '', bpm: src.bpm ?? null, ai: src.ai || 0, sourceUrl: src.sourceUrl || '' };
   if (!src.groupId) await env.DB.prepare('UPDATE score SET group_id=? WHERE item_id=?').bind(groupId, src.id).run();
   await writeItem(env, it, { isNew: true });
   await putScoreText(env, it.id, `${it.id}.musicxml`, text);
   await env.DB.prepare('UPDATE score SET musicxml=?, staves=? WHERE item_id=?').bind(`${it.id}.musicxml`, stavesOf(text), it.id).run();
-  const activity = await recordUndo(env, 'add-version', { op: 'created', ids: [it.id], titles: [it.title] }, `New version: ${it.title}`,
+  const activity = await recordUndo(env, made ? made.act : 'add-version', { op: 'created', ids: [it.id], titles: [it.title] }, made ? `${ACTS[made.act]}: ${src.title}` : `New version: ${it.title}`,
     `New "${version}" version from the score “${src.title}” (that score is untouched)`);
   return { ...(await getItem(env, it.id)), activity };
 }

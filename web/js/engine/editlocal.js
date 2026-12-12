@@ -40,26 +40,26 @@ async function base(id, sha) {
   return null;
 }
 
-const fail = (status, detail) => Object.assign(new Error(detail), { status });
+export const fail = (status, detail) => Object.assign(new Error(detail), { status });
 const enc = (id) => encodeURIComponent(id);
-async function getScore(id, session) {
+export async function getScore(id, session) {
   const r = await fetch(`/api/items/${enc(id)}/musicxml`, { cache: 'no-store', headers: session ? { 'X-Edit-Session': session } : {} });
   if (!r.ok) throw fail(r.status, r.status === 404 ? 'No MusicXML' : `Could not load the score (${r.status})`);
   return { text: await r.text(), etag: r.headers.get('ETag') };
 }
-async function putScore(id, text, etag, session, what) {
+export async function putScore(id, text, etag, session, what, act) {
   const r = await fetch(`/api/items/${enc(id)}/musicxml`, {
     method: 'PUT', body: text,
-    headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml', ...(etag ? { 'If-Match': etag } : {}), ...(session ? { 'X-Edit-Session': session } : {}), 'X-Meowsic-What': encodeURIComponent(what || 'notes were edited') },
+    headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml', ...(etag ? { 'If-Match': etag } : {}), ...(session ? { 'X-Edit-Session': session } : {}), 'X-Meowsic-What': encodeURIComponent(what || 'notes were edited'), ...(act ? { 'X-Meowsic-Act': act } : {}) },
   });
   const j = await r.json().catch(() => ({}));
   if (r.status === 412) return { stale: true };
   if (!r.ok) throw fail(r.status, typeof j.detail === 'string' ? j.detail : `Not saved (${r.status})`);
   return { ...j, etag: r.headers.get('ETag') || j.etag || null };
 }
-async function newVersion(it, text, { title, note, session } = {}) {
+export async function newVersion(it, text, { title, note, session, version, made } = {}) {
   const r = await fetch('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(session ? { 'X-Edit-Session': session } : {}) },
-    body: JSON.stringify({ fromItemId: it.id, musicxmlText: text, version: it.version || 'original', ...(title ? { title } : {}), ...(note ? { note } : {}) }) });
+    body: JSON.stringify({ fromItemId: it.id, musicxmlText: text, version: version || it.version || 'original', ...(title ? { title } : {}), ...(note ? { note } : {}), ...(made ? { made } : {}) }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw fail(r.status, typeof j.detail === 'string' ? j.detail : `Not saved (${r.status})`);
   return j.item || j;

@@ -40,6 +40,7 @@
 import { iconOn, toast, sheet as modal, confirmSheet, menu } from '../ui.js';
 import { store, setEditSession, engineMode } from '../store.js';
 import { handles, localPost } from '../engine/editlocal.js';
+import { localApi } from '../engine/local.js';
 import { go } from '../app.js';
 import { isTouch } from '../device.js';
 import { barFixSheet, fixBarOp } from '../incomplete.js';
@@ -53,7 +54,11 @@ import { newSession, findDraft, dropDrafts, dropLocal, editGuard, saveNote } fro
 let EDIT_SESSION = null, EDIT_ITEM = null; // the open editor's session (editdraft.js): its own writes pass the Mac's lock
 // engine mode 'browser' (the cloud store): preview / clip / save run in this browser (engine/editlocal.js, Pyodide);
 // 'mac': the Mac server answers them, as always
-export const post = (path, body, { item } = {}) => (engineMode() === 'browser' && handles(path) ? localPost(path, body, { session: EDIT_SESSION, item: item || EDIT_ITEM }) : macPost(path, body));
+export const post = (path, body, { item } = {}) => {
+  if (engineMode() !== 'browser') return macPost(path, body);
+  if (handles(path)) return localPost(path, body, { session: EDIT_SESSION, item: item || EDIT_ITEM });
+  return localApi('POST', path, body) ?? macPost(path, body); // Check bars' /check (engine/local.js)
+};
 const macPost = (path, body) => fetch('/api' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(EDIT_SESSION ? { 'X-Edit-Session': EDIT_SESSION } : {}) }, body: JSON.stringify(body) })
   .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : j.detail?.message || `Failed (${r.status})`); return j; });
 

@@ -139,6 +139,10 @@ async function outText(env, key) { return (await (await env.FILES.get(key)).text
 async function copy(env, from, to, contentType) {
   const o = await env.FILES.get(from);
   const put = await env.FILES.put(to, o.body, { httpMetadata: { contentType }, sizeHint: o.size });
+  // listed like every item file (the check data is found by name: engineapi.js getCheck)
+  const m = /^items\/([^/]+)\/(.+)$/.exec(to);
+  if (m) await env.DB.prepare(`INSERT INTO item_file(item_id, name, key, size, type, sha256, updated_at) VALUES (?,?,?,?,?,'',?)
+    ON CONFLICT(item_id, name) DO UPDATE SET size=excluded.size, type=excluded.type, updated_at=excluded.updated_at`).bind(m[1], m[2], to, put.size, contentType, now()).run();
   return put.size;
 }
 

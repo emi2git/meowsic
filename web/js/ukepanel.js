@@ -12,6 +12,8 @@
 import { ukeShape, transposeChord, splitChord, notePc, esc } from './chords.js';
 import { chordsOf, keyboardSvg } from './easyscore.js';
 import { chordWindow } from './chordplay.js';
+import { engineMode } from './store.js';
+import { localApi } from './engine/local.js';
 
 // the score toolbar's chords button cycles piano → ukulele → off (this device; off by default)
 const KEY = 'meowsic-chords';
@@ -105,7 +107,10 @@ export function ukePanel(view, it, host, mode = 'uke') {
     if (drawn.length) return { list: dedupe(drawn), from: 'symbols' };
     if (!view.real) return { list: [], from: 'none' };
     if (!found) {
-      try { found = await fetch(`/api/items/${encodeURIComponent(it.id)}/score-chords`).then((r) => (r.ok ? r.json() : { chords: [], from: 'none' })); }
+      try {
+        const path = `/items/${encodeURIComponent(it.id)}/score-chords`;
+        found = (engineMode() === 'browser' && await localApi('GET', path)) || await fetch(`/api${path}`).then((r) => (r.ok ? r.json() : { chords: [], from: 'none' }));
+      }
       catch { found = { chords: [], from: 'none' }; }
     }
     const n = it.transpose || 0;

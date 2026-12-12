@@ -11,6 +11,10 @@ import puppeteer from 'puppeteer-core';
 import { CHROME, ADMIN, MAC_UA, IPHONE_UA, counts, check, freePort, devVars, freshD1, jwt, makePng, XML, wrangler, startWorker, stopGroup } from './lib.mjs';
 
 const cspErrors = [];
+// a short tune for the engine features: a staccato note (Simple piano), bar 2 waiting for a check, a C major chord
+const XML_ENGINE = XML('C').replace('<score-partwise version="3.1">', '<score-partwise version="3.1"><identification><miscellaneous><miscellaneous-field name="meowsic-check-bars">2</miscellaneous-field></miscellaneous></identification>')
+  .replace('<duration>4</duration><type>whole</type></note></measure>', '<duration>4</duration><type>whole</type><notations><articulations><staccato/></articulations></notations></note></measure>'
+    + '<measure number="2"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note><note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note><note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure>');
 
 const tmp = mkdtempSync(join(tmpdir(), 'meowsic-cf-e2e-'));
 const envFile = join(tmp, 'dev.env');
@@ -121,6 +125,61 @@ async function main() {
     check(!lock, 'the edit session ended after Save');
   }
   await shot(A.page, '3b-edited');
+
+  // 3c. Simple piano, Check bars, lyrics by hand and chords from notes run in the browser engine too (engine/local.js):
+  // each saves with GET + ETag → PUT + If-Match, an Activities row of its own (24 h Undo); none reaches the Worker's 501
+  const engineCalls = [];
+  A.page.on('response', (r) => { if (/\/(simplepiano\/preview|lyrics(\/preview)?|score-chords)$/.test(r.url()) || (/\/(simplepiano|check)$/.test(r.url()) && r.request().method() === 'POST')) engineCalls.push(`${r.request().method()} ${r.status()}`); });
+  const sp = await A.page.evaluate(async (xml) => (await (await fetch('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'score', title: 'E2E engine', musicxmlText: xml }) })).json()), XML_ENGINE);
+  await A.page.evaluate(async () => { const m = await import('/js/store.js'); await m.store.resync(); });
+  await A.page.goto(`${base}/#/item/${sp.id}`, { waitUntil: 'networkidle0' });
+  await A.page.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).catch(() => {});
+  // Simple piano through its menu: Remove staccato → the preview → Save to this score
+  await A.page.click('#sc-simple');
+  await A.page.waitForSelector('.sp-panel [data-k="staccato"]', { timeout: 15000 });
+  await A.page.click('.sp-panel [data-k="staccato"]');
+  const spReady = await A.page.waitForFunction(() => { const b = document.querySelector('.sp-panel [data-a="this"]'); return b && !b.disabled; }, { timeout: 90000 }).then(() => true).catch(() => false);
+  check(spReady, 'Simple piano previews in the engine (Remove staccato)');
+  if (spReady) {
+    await A.page.click('.sp-panel [data-a="this"]');
+    await A.page.waitForFunction(() => !document.querySelector('.sp-panel'), { timeout: 30000 }).catch(() => {});
+  }
+  const spState = await A.page.evaluate(async (id) => ({ xml: await (await fetch(`/api/items/${id}/musicxml`)).text(), acts: (await (await fetch('/api/activity')).json()).filter((a) => a.type === 'simple-piano').map((a) => a.id) }), sp.id);
+  check(!spState.xml.includes('<staccato') && spState.acts.length === 1, `Simple piano saved into the score with its own Activities row (${spState.acts.length})`);
+  await shot(A.page, '3c-simplepiano');
+  // Undo (24 h) brings the staccato back
+  const spUndo = await A.page.evaluate(async (id, act) => { const u = await (await fetch(`/api/activity/${act}/undo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); return { ok: u.ok, xml: await (await fetch(`/api/items/${id}/musicxml`)).text() }; }, sp.id, spState.acts[0]);
+  check(spUndo.ok && spUndo.xml.includes('<staccato'), 'Undo of the Simple piano save puts the score back');
+  // a Simple piano copy as a new version (tag + version 'clear')
+  const spNew = await A.page.evaluate(async (id) => { const { localApi } = await import('/js/engine/local.js'); return localApi('POST', `/items/${id}/simplepiano`, { staccato: true, mode: 'new' }); }, sp.id);
+  check(spNew?.mode === 'new' && spNew.item?.version === 'clear' && (spNew.item?.tags || []).includes('Simple piano'), 'Simple piano saves a new "clear" version with its tag');
+  // Check bars: bar 2 waits; GET …/check is the Worker's (no data kept: {none}); Looks right runs in the engine
+  const cb = await A.page.evaluate(async (id) => {
+    const { localApi } = await import('/js/engine/local.js');
+    const data = await (await fetch(`/api/items/${id}/check`)).json();
+    const r = await localApi('POST', `/items/${id}/check`, { bar: 2, action: 'ok' });
+    let again = null; try { await localApi('POST', `/items/${id}/check`, { bar: 2, action: 'ok' }); } catch (e) { again = e.status; }
+    const xml = await (await fetch(`/api/items/${id}/musicxml`)).text();
+    const acts = (await (await fetch('/api/activity')).json()).filter((a) => a.type === 'bar-check').length;
+    return { none: data.none, open: r.open, again, marked: xml.includes('meowsic-check-bars'), acts };
+  }, sp.id);
+  check(cb.none === true && Array.isArray(cb.open) && cb.open.length === 0 && cb.again === 409 && !cb.marked && cb.acts === 1, `Check bars: Looks right saved in the engine, bar 2 no longer waits (${JSON.stringify(cb)})`);
+  // lyrics by hand: the melody, then one syllable per note (counts only; nothing is printed)
+  const ly = await A.page.evaluate(async (id) => {
+    const { localApi } = await import('/js/engine/local.js');
+    const m = await localApi('GET', `/items/${id}/lyrics`);
+    const notes = m.notes.map((n) => ({ ref: n.ref, text: 'la' }));
+    const pv = await localApi('POST', `/items/${id}/lyrics/preview`, { verse: '1', notes });
+    const r = await localApi('POST', `/items/${id}/lyrics`, { verse: '1', notes, mode: 'this' });
+    const xml = await (await fetch(`/api/items/${id}/musicxml`)).text();
+    const act = (await (await fetch('/api/activity')).json()).find((a) => a.type === 'lyrics-fit');
+    return { n: m.notes.length, pv: (pv.match(/<lyric\b/g) || []).length, saved: (xml.match(/<lyric\b/g) || []).length, mode: r.mode, detail: act?.detail };
+  }, sp.id);
+  check(ly.n > 0 && ly.pv === ly.n && ly.saved === ly.n && ly.mode === 'this' && /syllable/.test(ly.detail || ''), `lyrics by hand saved in the engine (${ly.saved} of ${ly.n} notes; Activities: ${ly.detail})`);
+  // chords from notes (the ukulele panel's list) in the engine
+  const ch = await A.page.evaluate(async (id) => { const { localApi } = await import('/js/engine/local.js'); return localApi('GET', `/items/${id}/score-chords`); }, sp.id);
+  check(ch && ['notes', 'symbols'].includes(ch.from) && ch.chords.includes('C'), `chords from notes in the engine (${JSON.stringify(ch)})`);
+  check(engineCalls.length === 0, `no engine feature reached the Worker (${engineCalls.join(', ')})`);
 
   // 4. device B (iPhone, a fresh browser = new device cookie) → one captured alert
   const before = sql("SELECT COUNT(*) AS n FROM email_log WHERE kind='new-device'")[0].n;
