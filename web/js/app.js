@@ -123,6 +123,7 @@ export function renderSide() {
       <a class="nav${on(v === 'developer')}" href="#/developer"><span>Feedback</span></a>
       <a class="nav${on(v === 'failed')}" href="#/failed"><span>Failed jobs</span></a>
       <a class="nav${on(v === 'beta' && (parts[1] || 'keyboard') === 'keyboard')}" href="#/beta/keyboard">${icon('piano')}<span>Keyboard</span></a>
+      ${store.cloud ? `<a class="nav" href="/signout" target="_top">${icon('close')}<span>Sign out</span></a>` : ''}
     </nav>
     <div class="side-foot ${store.mode}">${icon('wifi')}<span>${store.mode === 'server' ? (store.cloud ? 'Connected' : 'Connected to the Mac') : store.mode === 'offline' ? (store.items().length ? 'Offline — your last copy' : 'Can’t reach the Mac') : 'Preview'}</span></div>`;
   $('#side-add').onclick = (e) => addMenu(e.currentTarget);

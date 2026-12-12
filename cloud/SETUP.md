@@ -10,11 +10,16 @@ You need: the Cloudflare account admin@example.com (2-step verification on), and
 
 **No domain yet?** It still works, without email: every alert and access request is kept in D1 and shown at
 `/admin/mail` (Approve / Reject links included). Then in `wrangler.toml` (top part) delete the `[[send_email]]` block
-and the `routes = [...]` lines, set `workers_dev = true`, and use `https://meowsic.<your-subdomain>.workers.dev` as the
+and the `routes = [...]` lines, set `MAIL_FROM = ""` and `workers_dev = true`, and use `https://meowsic.<your-subdomain>.workers.dev` as the
 host everywhere below (for Access: Workers → meowsic → Settings → Domains & Routes → workers.dev → enable
 **Cloudflare Access**, then edit that Access application's policy as in step 5). Skip step 8. Add a domain later for
 email alerts. (`send_email` can only send from a domain whose Email Routing is on in your account; pages.dev /
 workers.dev can't.)
+
+**The host name is not chosen yet**: it is only config (`REPLACE_HOSTNAME` in `routes` and `PUBLIC_ORIGIN`); the
+Worker refuses to run (503) while any `REPLACE_` value is left, and in production answers only that host. Note that
+`*.workers.dev` / `*.pages.dev` names are **permanent and public** (anyone can see the name; it cannot be renamed
+later), so pick one that does not say whose library it is; Access still keeps everyone else out.
 
 ## 1. Tools and login
 ```sh

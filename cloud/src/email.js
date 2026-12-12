@@ -17,7 +17,7 @@ export async function sendAdminMail(env, kind, subject, text) {
   const dev = isDev(env);
   const row = await env.DB.prepare('INSERT INTO email_log(at, kind, subject, body) VALUES (?,?,?,?) RETURNING id')
     .bind(Date.now(), kind, subject, text).first();
-  if (dev || !env.EMAIL) return { captured: true, id: row.id };
+  if (dev || !env.EMAIL || !env.MAIL_FROM) return { captured: true, id: row.id };
   try {
     const { EmailMessage } = await import('cloudflare:email');
     await env.EMAIL.send(new EmailMessage(env.MAIL_FROM, env.ADMIN_EMAIL, mime(env.MAIL_FROM, env.ADMIN_EMAIL, subject, text)));

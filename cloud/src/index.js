@@ -1,7 +1,7 @@
 // Meowsic on Cloudflare: the Worker. It serves web/ (static assets, run_worker_first so every request is checked),
 // the /api the web app already uses (same paths and JSON as the Mac server), the admin pages, request access, and
 // the Mac helper API. See cloud/README.md.
-import { HttpError, json, now } from './http.js';
+import { HttpError, json, now, sameOrigin } from './http.js';
 import { AuthError, authenticate, isDev, isLocalHost } from './auth.js';
 import { track } from './devices.js';
 import { requestPage, postRequestAccess, getDecide, postDecide, TURNSTILE_ORIGIN } from './access.js';
@@ -15,7 +15,7 @@ import * as mac from './mac.js';
 import { listActivity, undo, logEvent, finalize } from './undo.js';
 import { notInCloud } from './maconly.js';
 import { page, esc } from './html.js';
-import { prune as pruneRate } from './rate.js';
+import { prune as pruneRate, hit, add } from './rate.js';
 
 const ID = '([^/]+)';
 const r = (method, path, fn) => [method, new RegExp(`^${path}$`), fn];
@@ -187,11 +187,48 @@ function errorResponse(e, request) {
   return json({ detail: 'Something went wrong on the server.' }, 500);
 }
 
+// Per user per day: at most this many writes and this many uploaded bytes (keeps one account from using up the free
+// plan's D1 writes / R2 operations for everyone).
+export const WRITE_CAPS = { writes: 3000, bytes: 1500 * 1024 * 1024 };
+
+// Refuse before routing: a setup that still has placeholders (fail closed), dev keys off localhost, a host other than
+// the configured one, and encoded path tricks (%2f, %5c, %2e%2e, backslash) on any path.
+function preflight(request, env) {
+  if (isDev(env) && !isLocalHost(request)) return json({ detail: 'Refused: development mode only runs on localhost.' }, 403);
+  if (Object.values(env).some((v) => typeof v === 'string' && v.includes('REPLACE_'))) return json({ detail: 'Not set up yet (wrangler.toml still has REPLACE_ values).' }, 503);
+  if (!isDev(env)) {
+    if (!env.PUBLIC_ORIGIN) return json({ detail: 'Not set up yet (PUBLIC_ORIGIN).' }, 503);
+    if (new URL(request.url).host !== new URL(env.PUBLIC_ORIGIN).host) return json({ detail: 'Unknown host' }, 421);
+  }
+  const raw = request.url.replace(/^[a-z]+:\/\/[^/]*/i, '').split('?')[0];
+  if (/%2f|%5c|%2e%2e|\\|%00/i.test(raw) || /(^|\/)\.\.?(\/|$)/.test(raw)) return json({ detail: 'Bad path' }, 400);
+  return null;
+}
+
+// GET /signout: a page with one button; POST: wipe this device's copy of the library (Clear-Site-Data: the app's
+// localStorage, IndexedDB, Service Worker caches, cookies), then Access's own logout.
+function signOut(request, env, method) {
+  if (method === 'GET') return withHeaders(page('Sign out · Meowsic', `<h1>Sign out</h1><div class="card"><p>This removes Meowsic's saved copy of the
+library from this device (offline copy, drafts, settings) and signs you out.</p><form method="post" action="/signout"><button class="danger">Sign out and clear this device</button></form></div>`), CSP_PAGE);
+  if (method !== 'POST') return json({ detail: 'Method not allowed' }, 405);
+  if (!sameOrigin(request)) throw new HttpError(403, 'Cross-site request refused');
+  const to = isDev(env) ? '/request-access' : '/cdn-cgi/access/logout';
+  return withHeaders(new Response(null, { status: 303, headers: { Location: to, 'Clear-Site-Data': '"cache", "cookies", "storage"', 'Cache-Control': 'no-store' } }), CSP_PAGE);
+}
+
+async function writeCap(request, env, user) {
+  const day = 86400_000, k = `w:${user.email}`;
+  if (!(await hit(env, `${k}:n`, WRITE_CAPS.writes, day))) throw new HttpError(429, 'Too many changes today. Please try again tomorrow.');
+  const len = Number(request.headers.get('content-length') || 0);
+  if (len > 0 && !(await add(env, `${k}:b`, len, WRITE_CAPS.bytes, day))) throw new HttpError(429, 'Too much uploaded today. Please try again tomorrow.');
+}
+
 async function handle(request, env, ctx) {
+  const pre = preflight(request, env);
+  if (pre) return withHeaders(pre, CSP_JSON);
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
-  if (isDev(env) && !isLocalHost(request)) return json({ detail: 'Refused: development mode only runs on localhost.' }, 403);
 
   // open: request access (Access Bypass policy on exactly these two paths)
   if (path === '/request-access') {
@@ -224,6 +261,7 @@ async function handle(request, env, ctx) {
   if (isApi || isAdmin || navigation) device = await track(request, env, ctx, user);
   const finish = (res) => { if (device?.setCookie) { const h = new Headers(res.headers); h.append('Set-Cookie', device.setCookie); return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); } return res; };
 
+  if (path === '/signout') return signOut(request, env, method);
   if (isAdmin) {
     needAdmin(user);
     const hit = match(ADMIN, method, path);
@@ -234,6 +272,7 @@ async function handle(request, env, ctx) {
   if (isApi) {
     const hit = match(API, method, path);
     if (hit?.fn) {
+      if (method !== 'GET' && method !== 'HEAD') await writeCap(request, env, user);
       await edit.lockByPath(request, env, path);
       const res = await hit.fn({ request, env, ctx, m: hit.m, user });
       if (method !== 'GET' && method !== 'HEAD' && res.status < 400 && !NO_GEN.test(path)) await lib.bumpGen(env);

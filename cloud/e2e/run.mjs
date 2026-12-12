@@ -176,6 +176,15 @@ async function main() {
   await A.page.goto(`${base}/`, { waitUntil: 'networkidle0' });
   const usage = await A.page.evaluate(async () => (await (await fetch('/api/admin/usage')).json()).devices.length);
   check(usage === 2, 'the usage API lists both devices');
+  // 6. Sign out on device B: the app's local copy is wiped (Clear-Site-Data), then it is signed out
+  await B.page.evaluate(() => localStorage.setItem('meowsic-e2e-private', '1'));
+  await B.page.goto(`${base}/`, { waitUntil: 'networkidle0' });
+  check(await B.page.evaluate(() => [...document.querySelectorAll('a[href="/signout"]')].length > 0), 'Sign out is in the sidebar (cloud only)');
+  await B.page.goto(`${base}/signout`, { waitUntil: 'networkidle0' });
+  await Promise.all([B.page.waitForNavigation({ waitUntil: 'networkidle0' }), B.page.click('form[action="/signout"] button')]);
+  const left = await B.page.evaluate(() => localStorage.getItem('meowsic-e2e-private'));
+  const cookies = await B.ctx.cookies();
+  check(left === null && !cookies.some((c) => c.name === 'CF_Authorization'), 'Sign out cleared the device (storage + sign-in cookie)');
   check(cspErrors.length === 0, `no CSP violations in the app (${cspErrors.slice(0, 2).join(' | ')})`);
 }
 

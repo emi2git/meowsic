@@ -49,8 +49,13 @@ export async function readToken(env, token) {
   return p;
 }
 
+// A requester's note goes into the admin's mail: no working links in it (hxxp://, example[.]com)
+export function defang(text) {
+  return text.replace(/:\/\//g, '[:]//').replace(/([a-z0-9-])\.(?=[a-z0-9-])/gi, '$1[.]').replace(/@/g, ' at ');
+}
+
 // ---------- Turnstile ----------
-async function turnstileOk(env, token, ip) {
+async function turnstileOk(env, token, ip, request) {
   if (!token || typeof token !== 'string' || token.length > 2048) return false;
   const secret = env.TURNSTILE_SECRET || '';
   if (secret in TEST_SECRETS) return isDev(env) ? TEST_SECRETS[secret] : false; // test secrets never pass in production
@@ -58,7 +63,9 @@ async function turnstileOk(env, token, ip) {
   try {
     const r = await fetch(`${TURNSTILE_ORIGIN}/turnstile/v0/siteverify`, { method: 'POST', body: new URLSearchParams({ secret, response: token, remoteip: ip }) });
     const j = await r.json();
-    return j.success === true;
+    // the token must be for this site's host (a token solved on another site with the same key is refused)
+    const host = env.PUBLIC_ORIGIN ? new URL(env.PUBLIC_ORIGIN).hostname : new URL(request.url).hostname;
+    return j.success === true && j.hostname === host;
   } catch { return false; }
 }
 
@@ -87,11 +94,13 @@ export async function postRequestAccess(request, env) {
   const w = where(request);
   const { form, data } = await parseRequestBody(request);
   const reply = (status, message) => (form ? requestPage(env, { message, status }) : json({ ok: status === 200, message }, status));
-  if (!(await hit(env, `ra:ip:${w.ip}`, 5, 3600_000)) || !(await hit(env, 'ra:all', 30, 86400_000))) return reply(429, 'Too many requests. Please try again later.');
-  if (!(await turnstileOk(env, data['cf-turnstile-response'] || data.turnstile, w.ip))) return reply(400, 'The check that you are a person did not pass. Please try again.');
+  if (!(await hit(env, `ra:ip:${w.ip}`, 5, 3600_000))) return reply(429, 'Too many requests. Please try again later.');
+  if (!(await turnstileOk(env, data['cf-turnstile-response'] || data.turnstile, w.ip, request))) return reply(400, 'The check that you are a person did not pass. Please try again.');
+  // the overall daily cap counts only requests that passed Turnstile (else anyone could use it up without solving one)
+  if (!(await hit(env, 'ra:all', 30, 86400_000))) return reply(429, 'Too many requests. Please try again later.');
   const email = String(data.email || '').trim().toLowerCase();
   if (!EMAIL_RE.test(email) || email.length > 254) return reply(400, 'Please enter a valid email address.');
-  const note = String(data.note || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').slice(0, 500);
+  const note = defang(String(data.note || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').slice(0, 500));
   const t = Date.now();
   const user = await env.DB.prepare('SELECT status FROM users WHERE email=?').bind(email).first();
   const open = await env.DB.prepare("SELECT id FROM access_requests WHERE email=? AND status='pending' AND at>?").bind(email, t - TOKEN_DAYS * 86400_000).first();

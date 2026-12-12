@@ -63,6 +63,18 @@ and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a 
 - **Mac helper**: bearer token, only its SHA-256 is a secret (`MAC_HELPER_TOKEN_SHA256`, `MAC_BACKUP_TOKEN_SHA256`),
   constant-time compare, separate scopes, bad tokens rate limited per IP; inputs readable only while the job's lease is
   held; results limited to fixed names, sniffed types and sizes per job kind.
+- **Before routing** (`index.js preflight`): any var still holding `REPLACE_` → 503 (fail closed); production
+  answers only the host of `PUBLIC_ORIGIN` (else 421; no `PUBLIC_ORIGIN` → 503); raw paths with `%2f`, `%5c`,
+  `%2e%2e`, `%00`, a backslash or `.` / `..` segments → 400. The open paths are exact matches (`/request-access`,
+  `/api/request-access`); anything below them needs sign-in.
+- **Owner** (`OWNER_EMAIL`): cannot be revoked, and only the owner can revoke the owner's devices. No role changes in
+  the UI (admins are made in D1 only).
+- **Request access**: the overall daily cap counts only requests that passed Turnstile; Turnstile's `hostname` must
+  be this site's; links in the requester's note are defanged (`hxxp`-style: `[:]//`, `[.]`) in the admin mail.
+- **Per-user caps**: 3000 writes and 1.5 GB uploaded per user per day (429), so one account cannot use up the free
+  plan's D1 writes for everyone.
+- **Sign out** (sidebar, cloud only; `/signout`): a same-origin POST answered with `Clear-Site-Data: "cache",
+  "cookies", "storage"` (offline copy, drafts, settings, SW caches gone from the device), then Access logout.
 - **Headers**: CSP everywhere (app: `script-src 'self'` + SHA-256 hashes of index.html's two inline scripts, computed
   at serve time; `'wasm-unsafe-eval'` for Pyodide; no `unsafe-eval`, no inline scripts otherwise; `frame-ancestors
   'none'`), HSTS, nosniff, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, COOP. Item files: fixed types,

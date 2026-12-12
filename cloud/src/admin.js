@@ -75,6 +75,8 @@ export async function postRequests(request, env, admin) {
   return Response.redirect(new URL('/admin/requests', request.url).toString(), 303);
 }
 
+const owner = (env) => String(env.OWNER_EMAIL || env.ADMIN_EMAIL || 'admin@example.com').toLowerCase();
+
 export async function postUsers(request, env, admin) {
   const f = await form(request);
   const email = String(f.email || '').trim().toLowerCase();
@@ -86,6 +88,7 @@ export async function postUsers(request, env, admin) {
     return approvedPage(env, email, env.PUBLIC_ORIGIN || new URL(request.url).origin);
   }
   if (f.action === 'revoke') {
+    if (email === owner(env)) throw new HttpError(403, 'The owner cannot be revoked');
     await env.DB.prepare("UPDATE users SET status='revoked', revoked_at=? WHERE email=? AND role<>'admin'").bind(t, email).run();
     return Response.redirect(new URL('/admin/users', request.url).toString(), 303);
   }
@@ -96,6 +99,8 @@ export async function postDevices(request, env, admin) {
   const f = await form(request);
   const revoke = f.action === 'revoke';
   if (!revoke && f.action !== 'allow') throw new HttpError(400, 'Unknown action');
+  // only the owner may revoke the owner's devices (another admin could otherwise lock the owner out)
+  if (revoke && String(f.email || '') === owner(env) && admin.email !== owner(env)) throw new HttpError(403, "Only the owner can revoke the owner's devices");
   await env.DB.prepare('UPDATE devices SET revoked_at=?, revoked_by=? WHERE id=? AND email=?')
     .bind(revoke ? Date.now() : null, revoke ? admin.email : null, String(f.id || ''), String(f.email || '')).run();
   return Response.redirect(new URL('/admin/devices', request.url).toString(), 303);
