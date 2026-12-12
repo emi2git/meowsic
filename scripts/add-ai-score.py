@@ -1,4 +1,4 @@
-#!/Users/emi2mac/git/apps/meowsic/server/.venv/bin/python
+#!/Users/<you>/git/apps/meowsic/server/.venv/bin/python
 """Add a score Claude composed to Meowsic (listed under Scores, source "Meowsic").
 
 Usage:

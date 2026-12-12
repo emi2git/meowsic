@@ -28,6 +28,7 @@ Updated: 2026-11-25
 | 7 | Sidebar: Developer → Feedback; sections Manage (Library, Tags, App) + Developer (Stats, Activities, Feedback, Keyboard); no Beta | ✅ Live (e1ca1d3) |
 | 13 | Old UI in Meowsic.app (stale shell): page updates itself (health vs built-in shell+sha on start / back in view → SW update → one reload, loop guard, pill while Edit notes is open); sw.js deletes old caches, page loads network-first (4 s) then saved shell; App + Help show running sha + shell (e2e swupdate, shell v43) | ✅ Pushed, deploying |
 | 15 | Failed jobs log (Developer → Failed jobs, #/failed; `failures.py`, table `failure`, never pruned): every failed score job / create request from any source with stage, error, traceback, Retry; backfilled from the job table + server.log. Facebook links tried without a login first, Keychain-guarded (the 2 reels on 2026-11-29 hung on the Keychain dialog). GET /check → 200 {none} (no more 404s), shell v67 (pytest test_failures, test_ytdlp_login; e2e failedjobs) | ✅ Pushed, deploys at 02:00 |
+| 16 | Cloudflare move, Mac side (branch cloudflare-mac, `mac/`): job helper (outbound polling of `/api/mac/*`, existing runners in a temp library, hostile-input checks, Keychain creds), migration exporter (data copy → D1 SQL + R2 manifest, dry-run uploader), nightly D1 + R2 backup to Synology with verify + local restore; launchd templates only (`mac/test`, 43 pytest) | 🔧 Built + tested locally; not installed (cutover: mac/SETUP.md) |
 
 ## Next (queued)
 | # | Task |
