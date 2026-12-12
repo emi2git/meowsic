@@ -159,12 +159,37 @@ written back into check.json in the cloud (the MusicXML's own list of bars still
 touches the Mac did on save: `keep_header` on PUT musicxml and the lyrics carry on revert (`scorecarry.py`) — the
 engine applies them before it PUTs.
 
-**(c) Mac only for now** — `501 {macOnly: true, feature, detail}`, shown as a toast (store.js `meowsic-notice`, or the
-view's own error toast): `/api/photos/*` (Add sheet music from Photos), `/api/organize*`, `/api/completeinfo*`,
-`/api/cleanup/*`, `/api/daily-cleanup/*`, `/api/sheets/{id}/split · make-sheets · unmake` (Books → sheets),
-`POST /api/items/{id}/join`, `/pages/arrange`, `/pages/{n}/trim · untrim · title · original`, `/items/{id}/crops`,
-`/api/chords/search · fetch`, `/api/ai/*` (AI tags), `/api/versions`, `POST /api/backup/import · snapshot`,
-`POST /api/items/{id}/sing` (use `POST /api/jobs {kind: 'sing'}`), PDF uploads.
+**(c) Mac jobs** — what needs the Mac's models, native tools or the network goes through the job queue (`POST
+/api/jobs`, `src/jobs.js`; the Mac helper runs it, the app polls `GET /api/jobs/{id}`, `web/js/macjob.js`):
+
+| Feature | How it is queued | Done → |
+|---|---|---|
+| Lyrics from a sheet | `{kind: 'lyrics', fromItemId (score), sheetId}` (423 while Edit notes holds the score) | a new version of the score (same song group, tag Lyrics added, Activities Undo) |
+| Another version (arrange.py) | `{kind: 'version', fromItemId, outputs}` | new versions (as before) |
+| Simple piano, main note only (music21) | the Simple piano menu's Save as new: `{kind: 'simplepiano', fromItemId, settings}` | a new `clear` version (tag Simple piano, Activities Undo); the preview leaves the main note out and says so |
+| MIDI export | `{kind: 'midi', fromItemId}` (no UI: the cloud's saves don't redraw the MIDI) | `items/<id>/<id>.mid`, only if the score is still the one the Mac read (else `{stale: true}`) |
+| Find chords online | Add music → Chords (Search / Enter, not per key): `{kind: 'chords', op: 'search', q, lang}` / `{op: 'fetch', url}` (hopamchuan.com, tabs.ultimate-guitar.com only) | `result.json` = the Mac endpoint's answer |
+| AI tags (offline model) | `POST /api/ai/autotag {ids}`, `POST /api/ai/collections {scope, look}` → `{job}` (autotag.js / maketags.js already poll) | `result.json` = `{suggestions}` / `{groups}`; `GET /api/ai/status` → `{runsOn: 'mac'}` |
+| Add sheet music from Photos | Add sheet music (cloud): `{kind: 'photos', album}` | one sheet per song (the Mac's page grouping), photo ids kept (`photo_handled`), Activities Undo → Trash |
+
+**(d) Mac only, still 501** — `501 {macOnly: true, feature, detail}`, shown as a toast (store.js `meowsic-notice`, or
+the view's own error toast). Why each is not routed:
+- Manage library: `/api/organize*` (Review), `/api/sheets/{id}/split · make-sheets · unmake` (Books → sheets),
+  `POST /api/items/{id}/join`, `/pages/arrange`, `/pages/{n}/trim · untrim · delete · move · title · original`,
+  `/items/{id}/crops` (Fix pages): interactive editors whose every tap needs the Mac's image work (crop / trim previews,
+  the original photo, OCR titles) and its clean-up state tables; through the queue each tap would wait 10–60 s for the
+  helper, and a free-plan Worker can't do image work (10 ms CPU, no image library).
+- `/api/completeinfo*` (Complete info), `/api/cleanup/*`, `/api/daily-cleanup/*`: one-at-a-time review queues over the
+  Mac's own state tables (`info_mark`, clean-up), fuzzy matching across the whole library in Python (autofill /
+  metafill); not ported. The cloud's own daily clean-up is the cron (`index.js daily`).
+- `/api/photos/*` (the Mac's interactive album screen: sessions, crops, skip / unskip): the cloud adds new photos as
+  sheets in one job instead (above); skip, crop and the arrangement before import are not in the cloud.
+- `GET /api/chords/search · fetch` as plain GETs (the app uses `chords` jobs), `POST …/lyrics/sheet` (a Claude-only tool:
+  use a `lyrics` job), `POST /api/items/{id}/sing` (use `POST /api/jobs {kind: 'sing'}`).
+- `/api/versions` (same-song groups, a Claude-only tool with no UI), `POST /api/backup/import · snapshot` (replace the
+  Mac's DB / copy it: the cloud has `mac/backup_cloud.py`), `POST /api/collections` (old path; the app uses `/api/ai/collections`).
+- PDF uploads (PDF → page images needs the Mac's renderer; not routed yet: it would need a large-upload job kind).
+- AI tags in the cloud read no page text unless a page already has OCR text (Vision OCR runs only on the Mac's files).
 
 ## Mac helper API (`/api/mac/*`)
 As in the Build plan contract, plus details the contract left open:
@@ -174,10 +199,15 @@ As in the Build plan contract, plus details the contract left open:
   holder gets 409 (403 for a download).
 - Params the helper reads (M-MAC `mac/README.md`): all kinds `outputs`; transcribe `url` | upload, `artist`, `tags`;
   omr `sheetTitle`, `artist`, `tags`; sing `voice`, `octave`, `bpm`, `scoreTitle`; version `sourceVersion`, `key`,
-  `bpm`, `sourceUrl`, `artist`, `tags`. **Lyrics jobs are Mac only**: `POST /api/jobs {kind: 'lyrics'}` and a retry of an
-  old lyrics job answer `501 {macOnly: true}` (the helper has no lyrics runner path; the Mac's runner makes a new score
-  version, not an in-place change), so nothing waits in the queue for a helper that never claims it.
-- Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version),
+  `bpm`, `sourceUrl`, `artist`, `tags`; lyrics `fromItemId`, `sheetId`, `sheetTitle`, `scoreTitle`, `sourceVersion`,
+  `key`, `bpm`, `artist`, `tags`; simplepiano `settings {level 0..100, main, staccato, grace, marks}` + the version
+  params; midi `fromItemId`, `sha256`, `musicxml` (the file it read); chords `op` `search {q ≤ 200, lang auto|vi|en}` |
+  `fetch {url}` (https, hopamchuan.com / tabs.ultimate-guitar.com); tags `mode autotag|collections`, `look`, `count`;
+  photos `album`. The Worker checks every one (`createJob`, `aiJob`), the helper again (`clean_params`).
+  Job kinds need migration `0003_job_kinds.sql` (the `job.kind` CHECK).
+- Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version, lyrics, simplepiano,
+  midi; lyrics also the sheet's `page-<n>.<ext>`), `rows.json` (tags: the rows + tag list the model reads, made by the
+  Worker from D1), `known.json` (photos: photo ids handled, page sha256s, the last check),
   `page-<n>.<ext>` (omr: the sheet), `upload.<ext>` (audio upload; `params.upload`). Every input has its `sha256` (the Worker
   hashes an audio upload when it arrives); the helper checks size + sha256 after the download.
   Transcribe links come as `params.url` (YouTube / Facebook only).
@@ -190,13 +220,20 @@ As in the Build plan contract, plus details the contract left open:
   | transcribe, version | `<version>.musicxml`, `.mid`, `.pdf` (version ∈ original, vocal, lead, duet, accomp, clear, pro, easy) | MusicXML ≤ 10 MB with `<score-partwise`; MIDI ≤ 2 MB `MThd`; PDF ≤ 30 MB `%PDF-` |
   | omr | the same + `<version>.check.json`, `<version>.check-p<N>.jpg` (Check bars data, ≤ 15 MB JPEG) | same |
   | sing | `vocal.m4a` (≤ 60 MB, `ftyp`), `vocal.wav` (≤ 95 MB, RIFF/WAVE) | |
-  | tags, organize | `result.json` (≤ 1 MB, valid JSON) | |
+  | tags, organize, chords | `result.json` (≤ 1 MB, valid JSON) | |
+  | lyrics | `<version>.musicxml`, `.mid`, `.pdf` | as transcribe |
+  | simplepiano | the same (the helper sends `clear.*`) | as transcribe |
+  | midi | `score.mid` | MIDI ≤ 2 MB `MThd` |
+  | photos | `page-<n>.jpg` (≤ 25 MB JPEG), `result.json` | |
 - `done {result}`: transcribe / omr / version → M-MAC's shape `result.scores = [{version, title, artist, album, tags,
   key, bpm, staves, source, sourceUrl, files: {musicxml, midi?, pdf?, check?, checkPages?}}]` (file names of uploaded
   results); one new score item each (one song group; files copied to `items/<id>/<id>.musicxml|.mid|.pdf`, check data
   keeps its names). Without `scores`: one score per uploaded `<version>.musicxml`. The job's `result` = the new ids.
   sing: `result.vocal = {files: {m4a, wav?}, bpm}` → `vocalAudio` (+ `result.bpm` as `vocalBpm`).
-  tags / organize → `result.json` (or `result`) stored as the job result.
+  tags / organize / chords → `result.json` (or `result`) stored as the job result. lyrics / simplepiano → `scores` as
+  version (a new version of `fromItemId`, + an Activities row whose Undo moves it to the Trash). midi → `{ids, midi}` or
+  `{stale: true}`. photos → `result.json {songs: [{title, pages: [{file, photoId, sha256, takenAt}]}]}` → one sheet per
+  song (pages already in the library, by sha256 or photo id, are skipped: `{ids, skipped}`).
 - `failed {error}` (≤ 500 chars) → job failed + a Failed jobs row (retry from the app).
 - Backup scope: `GET /api/mac/backup/tables` → `{tables: [{name, sql, rows}], indexes: [sql]}`, `…/table/<name>?after=<rowid>&limit=500` (≤ 1000, `{rows, next}`;
   rows carry `_rowid`), `…/r2?cursor=&prefix=` (1000 per page), `…/r2/<key>` (one Class B read each), `…/meter` (the R2 meter, no R2 op).
@@ -244,7 +281,10 @@ npm run e2e:full            # the whole move on this Mac (below)
 - Never `wrangler deploy --env dev`: the dev config has the test keys.
 
 ## Not done yet / known gaps
-- PDF → pages, thumbnails, crops, OCR titles and every Manage library tool: Mac only (501).
+- PDF → pages, thumbnails, crops, OCR titles and every Manage library tool: Mac only (501; reasons in the endpoint table (d)).
+- The Photos job needs the helper's python to read the Photos library: macOS privacy (TCC) gives a launchd agent no
+  Photos / Pictures access until it is granted (System Settings → Privacy & Security → Photos / Full Disk Access for
+  migrate/.venv's python); without it the job fails with Photos' message. Tests use a fake album only.
 - No image resizing (free plan): thumbs are the full page unless the exporter adds `thumbs/`.
 - iPadOS Safari reports a Mac user agent: the dashboard shows those iPads as "Mac" (the device id still tells them apart).
 - When the Access session expires, API calls fail like a network error (the app shows Offline); a reload signs in again.

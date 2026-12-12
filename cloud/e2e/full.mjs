@@ -106,6 +106,10 @@ function stubEngines() {
   cpSync(join(MAC, 'tests', 'stub_engines'), P('engines'), { recursive: true });
   for (const k of ['transcribe', 'omr']) { mkdirSync(P('engines', k, '.venv', 'bin'), { recursive: true }); symlinkSync(PY, P('engines', k, '.venv', 'bin', 'python')); }
   for (const d of ['mac-state', 'mac-logs', 'mac-tmp', 'no-data']) mkdirSync(P(d), { recursive: true });
+  // the Photos album the photos job reads (MEOWSIC_FAKE_PHOTOS: never the real Photos library): two synthetic pages
+  mkdirSync(P('engines', 'photos', 'SHEET'), { recursive: true });
+  writeFileSync(P('engines', 'photos', 'SHEET', 'a.png'), makePng(240, 320, 33));
+  writeFileSync(P('engines', 'photos', 'SHEET', 'b.png'), makePng(240, 320, 37)); // = a page of the library's sheet: skipped
 }
 
 async function main() {
@@ -167,15 +171,24 @@ async function main() {
   check([link, omr, sing, upload].every((r) => r.status === 201 && r.body.status === 'queued'), `4 jobs queued from the app (${[link, omr, sing, upload].map((r) => r.status).join(', ')})`);
   const evil = await post('/api/jobs', { kind: 'transcribe', title: 'E2E evil', url: 'https://evil.example.com/watch?v=1' });
   check(evil.status === 400, `a link to a non-allowed host is refused by the Worker (${evil.status})`);
-  const lyr = await post('/api/jobs', { kind: 'lyrics', title: 'E2E words', fromItemId: lib.score.id, sheetId: lib.sheet.id });
-  check(lyr.status === 501 && lyr.body.macOnly === true && /need the Mac/.test(lyr.body.detail || ''), `a lyrics job is refused in the cloud: Mac only (${lyr.status})`);
+  // the Mac-only features through the queue (cloudflare-features): lyrics, another version, AI tags, Simple piano's
+  // main note, MIDI, Find chords, the Photos album
+  const lyr = await post('/api/jobs', { kind: 'lyrics', fromItemId: lib.score.id, sheetId: lib.sheet.id });
+  const ver = await post('/api/jobs', { kind: 'version', fromItemId: lib.score.id, outputs: ['lead'] });
+  const tags = await post('/api/ai/autotag', { ids: [lib.score.id, lib.sheet.id] });
+  const spm = await post('/api/jobs', { kind: 'simplepiano', fromItemId: lib.score.id, settings: { main: true, level: 0 } });
+  const midi = await post('/api/jobs', { kind: 'midi', fromItemId: lib.score.id });
+  const chs = await post('/api/jobs', { kind: 'chords', op: 'search', q: 'stub song' });
+  const pho = await post('/api/jobs', { kind: 'photos', album: 'SHEET' });
+  check([lyr, ver, spm, midi, chs, pho].every((r) => r.status === 201 && r.body.status === 'queued') && tags.status === 201 && tags.body.job?.kind === 'tags',
+    `7 Mac-only feature jobs queued (${[lyr, ver, tags, spm, midi, chs, pho].map((r) => r.status).join(', ')})`);
   // the same hostile link slipped into the queue (as if the Worker were bypassed): the helper must refuse it
   d1(state, `INSERT INTO job(id, kind, title, source, outputs, status, log, started_at, params) VALUES ('job-e2e-evil', 'transcribe', 'E2E evil', 'x', '["original"]', 'queued', '[]', ${Date.now() + 1000}, '{"url":"https://evil.example.com/youtube.com/watch?v=1","outputs":["original"]}')`);
   const seen = await api('/api/jobs/job-e2e-evil');
   check(seen.status === 200 && seen.body.status === 'queued', 'the slipped-in job is in the Worker queue');
 
   const runs = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 16; i++) {
     const r = helperOnce();
     runs.push(r.code);
     if (r.code !== 0) console.log('  helper:', (r.err || r.out).slice(-800));
@@ -191,6 +204,40 @@ async function main() {
   check(jo.status === 'done' && jo.result?.length === 1, `omr on the exported sheet: done (${why(jo)})`);
   check(js.status === 'done', `sing on the exported score: done (${why(js)})`);
   check(je.status === 'failed' && /Refused by the Mac: link is not from an allowed site/.test(JSON.stringify(je.log)), `the slipped-in hostile link is refused by the helper (${why(je)})`);
+  const jy = await job(lyr.body.id), jv = await job(ver.body.id), jt = await job(tags.body.job.id), jsp = await job(spm.body.id), jm = await job(midi.body.id), jc = await job(chs.body.id), jp = await job(pho.body.id);
+  check(jy.status === 'done' && jy.result?.length === 1, `lyrics from the sheet: done, a new version (${why(jy)})`);
+  check(jv.status === 'done' && jv.result?.length === 1, `another version (arrange.py): done (${why(jv)})`);
+  check(jt.status === 'done' && Array.isArray(jt.result?.suggestions) && jt.result.suggestions.some((x) => x.id === lib.score.id), `AI tags on the Mac (stub model): suggestions (${why(jt)})`);
+  check(jsp.status === 'done' && jsp.result?.length === 1, `Simple piano, main note only: done (${why(jsp)})`);
+  check(jm.status === 'done' && jm.result?.midi === `${lib.score.id}.mid`, `MIDI made again: done (${why(jm)})`);
+  check(jc.status === 'done' && jc.result?.results?.[0]?.title === 'Stub song', `Find chords (stub site answers): done (${why(jc)})`);
+  check(jp.status === 'done' && jp.result?.ids?.length >= 1, `the Photos album (fake album): ${jp.result?.ids?.length} new sheet(s) (${why(jp)})`);
+  if (jy.status === 'done') {
+    const it = (await api(`/api/items/${jy.result[0]}`)).body, src = (await api(`/api/items/${lib.score.id}`)).body;
+    const mx = await api(`/api/items/${it.id}/musicxml`);
+    check(it.groupId && it.groupId === src.groupId && (it.tags || []).includes('Lyrics added') && /<lyric\b/.test(String(mx.body)), 'the lyrics version is in the score\'s song group, tagged, with words');
+    check(await opensScore(it.id), 'the lyrics version opens and is drawn');
+  }
+  if (jv.status === 'done') {
+    const it = (await api(`/api/items/${jv.result[0]}`)).body;
+    check(it.version === 'lead' && it.groupId === (await api(`/api/items/${lib.score.id}`)).body.groupId, `the new version is "lead" in the same group (${it.version})`);
+    check(await opensScore(it.id), 'the new version opens and is drawn');
+  }
+  if (jsp.status === 'done') check(((await api(`/api/items/${jsp.result[0]}`)).body.tags || []).includes('Simple piano'), 'the main-note version is tagged Simple piano');
+  if (jp.status === 'done' && jp.result.ids.length) {
+    const sh = (await api(`/api/items/${jp.result.ids[0]}`)).body;
+    check(sh.kind === 'sheet' && sh.pages === 1 && jp.result.skipped === 1, `the album's new photo is a sheet; the one already in the library is skipped (${sh.pages} page, ${jp.result.skipped} skipped)`);
+    const again = await post('/api/jobs', { kind: 'photos', album: 'SHEET' });
+    helperOnce();
+    const ja = await job(again.body.id);
+    check(ja.status === 'done' && ja.result?.ids?.length === 0, `a second look at the album adds nothing (${why(ja)})`);
+  }
+  // the app's own AI tag screen polls the job (autotag.js aiCall)
+  await page.evaluate(async (id) => { const { aiCall } = await import('/js/views/autotag.js'); window.__ai = aiCall('/ai/autotag', { ids: [id] }); }, lib.score.id);
+  await sleep(1500);
+  helperOnce();
+  const ui = await page.evaluate(() => Promise.race([window.__ai, new Promise((r) => setTimeout(() => r({ timeout: true }), 20000))]));
+  check(Array.isArray(ui?.suggestions) && ui.suggestions.length === 1, `the app's AI tag call (autotag.js aiCall) gets the Mac's suggestions (${JSON.stringify(ui).slice(0, 120)})`);
   const fails = (await api('/api/failures')).body;
   check((fails.rows || []).some((f) => f.jobId === 'job-e2e-evil' && f.canRetry), 'the refusal is in Failed jobs');
 

@@ -29,6 +29,7 @@ let S = null;
 
 // opts.sources(el, stop): fills the small "Or add from Files / Camera" row (add.js); stop() ends this view first
 export function photoImportView(main, opts = {}) {
+  if (store.cloud) return cloudPhotos(main, opts);
   main.innerHTML = `<header class="top pi-top"><a class="icon-btn back" href="${HOME}" aria-label="Back">‹ Back</a><h1>Add sheet music</h1>
     <span class="grow"></span><span class="muted small" id="pi-status"></span>
     <button id="pi-undo" class="cu-undo" hidden>↶ Undo</button></header><div class="pi" id="pi"></div><div class="pi-more" id="pi-more"></div>`;
@@ -435,4 +436,37 @@ export function photoImportView(main, opts = {}) {
   else if (S?.session && ['queued', 'fetching', 'reading'].includes(S.session.status)) { mode('reading'); body.innerHTML = '<div class="pad narrow center"><p id="pi-msg">Reading…</p><progress id="pi-prog" max="1" value="0"></progress></div>'; poll(); }
   else showAlbum(true);
   return stop;
+}
+
+// ---------- the cloud version: a 'photos' job (cloud/src/jobs.js) ----------
+// The Mac helper reads the album (Photos is only read), sends the photos the cloud does not have yet as pages and
+// says where songs start; the cloud makes one sheet per song (Activities: Undo moves them to the Trash). Arranging,
+// titles and crops happen afterwards on each sheet (Info, Fix pages on the Mac). The album name is remembered here.
+function cloudPhotos(main, opts) {
+  const KEY = 'meowsic-photos-album';
+  let album = 'SHEET';
+  try { album = localStorage.getItem(KEY) || 'SHEET'; } catch {}
+  main.innerHTML = `<header class="top pi-top"><a class="icon-btn back" href="${HOME}" aria-label="Back">‹ Back</a><h1>Add sheet music</h1></header>
+    <div class="pi pad" id="pi"><p>New photos in the Photos album on the Mac become sheets: the Mac reads the album when it next looks (every minute or so).</p>
+    <form id="pi-form" class="row-form"><label>Album <input id="pi-album" value="${esc(album)}" maxlength="100" autocomplete="off" aria-label="Photos album"></label>
+    <button class="primary" id="pi-go">Check the album on the Mac</button></form><p class="muted" id="pi-msg" aria-live="polite"></p><ul class="list" id="pi-list"></ul></div><div class="pi-more" id="pi-more"></div>`;
+  let alive = true;
+  opts.sources?.($('#pi-more', main), () => { alive = false; });
+  const msg = $('#pi-msg', main), btn = $('#pi-go', main);
+  $('#pi-form', main).onsubmit = async (e) => {
+    e.preventDefault();
+    album = $('#pi-album', main).value.trim() || 'SHEET';
+    try { localStorage.setItem(KEY, album); } catch {}
+    btn.disabled = true;
+    try {
+      const { macJob, jobNote } = await import('../macjob.js');
+      const res = await macJob({ kind: 'photos', album }, (j) => { if (alive) msg.textContent = jobNote(j); });
+      if (!alive) return;
+      const ids = res?.ids || [];
+      await store.resync().catch(() => {});
+      msg.textContent = ids.length ? `${plural(ids.length, 'sheet')} added${res.skipped ? ` (${plural(res.skipped, 'photo')} already in the library)` : ''} — Activities can undo it.` : 'No new photos in the album.';
+      $('#pi-list', main).innerHTML = ids.map((id) => { const it = store.get(id); return `<li class="row"><a href="#/item/${encodeURIComponent(id)}">${esc(it?.title || id)}</a></li>`; }).join('');
+    } catch (err) { if (alive) msg.textContent = err.message; } finally { btn.disabled = false; }
+  };
+  return () => { alive = false; };
 }

@@ -63,7 +63,8 @@ Views (`web/js/views/`):
   (`store.cloud` when health says `{cloud: true}`); score editing runs in the browser (Pyodide engine, merged from
   `cloudflare-engine`). AI jobs stay on the Mac (merged from `cloudflare-mac`): `mac/helper.py` polls `/api/mac/*`
   (outbound only), runs the existing runners through `mac/run_job.py` in a temp library, uploads results under fixed
-  names. Lyrics jobs are Mac only: the Worker refuses them (501 macOnly). Every job input is hostile (allowed link
+  names. Mac-only features go through the job queue too (lyrics, simplepiano main note, midi, chords, tags, photos;
+  `cloud/README.md` (c)); what stays 501 and why: (d). Every job input is hostile (allowed link
   hosts, size / type / sha256 checks, argv only, timeouts).
 - `mac/export_to_cloud.py`: a COPY of the data folder → D1 SQL (mapped onto `cloud/migrations` by default) + R2
   manifest; queued / running jobs go over as failed. `mac/backup_cloud.py`: D1 + R2 → Synology, `verify`, `restore`

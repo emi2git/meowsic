@@ -166,21 +166,6 @@ describe('Mac helper API: a job from claim to done', () => {
     expect((await call(`/api/items/${s.id}/vocal`, { headers: { Range: 'bytes=0-9' } })).status).toBe(206);
   });
 
-  it('lyrics jobs stay on the Mac: refused (501 macOnly) at create and at retry, never queued', async () => {
-    const s = await j(await call('/api/items', { body: { kind: 'score', title: 'Words', musicxmlText: XML('Words') } }));
-    const sh = await sheet(503, 'Words sheet');
-    const r = await call('/api/jobs', { body: { kind: 'lyrics', title: 'Words', fromItemId: s.id, sheetId: sh.id } });
-    expect(r.status).toBe(501);
-    const b = await j(r);
-    expect(b).toMatchObject({ macOnly: true, detail: expect.stringContaining('need the Mac') });
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='lyrics'").first()).n).toBe(0);
-    // an old lyrics job imported from the Mac (failed) can't be retried into the cloud queue either
-    await env.DB.prepare("INSERT INTO job(id, kind, title, outputs, status, started_at, params) VALUES ('job-old-lyr', 'lyrics', 'Old', '[]', 'failed', 1, '{}')").run();
-    await env.DB.prepare(`INSERT INTO failure(id, at, source, name, refs, job_id, error, retry) VALUES ('fail-old-lyr', 1, 'lyrics', 'Old', '{}', 'job-old-lyr', 'x', '{"kind":"job","jobId":"job-old-lyr"}')`).run();
-    const rr = await call('/api/failures/fail-old-lyr/retry', { body: {} });
-    expect(rr.status).toBe(501);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='lyrics'").first()).n).toBe(1);
-  });
 });
 
 describe('Mac helper API: backup scope', () => {

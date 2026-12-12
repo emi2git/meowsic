@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Meowsic Mac job helper: runs the AI jobs (transcribe, omr, sing, version) of the Cloudflare app on this Mac.
+"""Meowsic Mac job helper: runs the Mac jobs of the Cloudflare app on this Mac (transcribe, omr, sing, version, lyrics,
+simplepiano (main note), midi, chords (Find chords online), tags (the offline tag AI), photos (the Photos album)).
 
 Outbound only (it never listens): it polls the Worker's `POST /api/mac/jobs/claim`, downloads the job's inputs
 (size + sha256 checked), runs the existing runners in a temp folder (mac/run_job.py with server/.venv's python),
@@ -40,7 +41,8 @@ from common import (KC_ACCESS_ID, KC_ACCESS_SECRET, KC_HELPER_TOKEN, REPO, STATE
 
 log = setup_log('helper')
 SCORE_VERSIONS = ('original', 'vocal', 'lead', 'duet', 'accomp', 'clear', 'pro', 'easy')
-DEFAULT_KINDS = ('transcribe', 'omr', 'sing', 'version')
+DEFAULT_KINDS = ('transcribe', 'omr', 'sing', 'version', 'lyrics', 'simplepiano', 'midi', 'chords', 'tags', 'photos')
+CHORD_HOSTS = ('hopamchuan.com', 'tabs.ultimate-guitar.com')  # chords.py ALLOWED_HOSTS
 # exact host names only (no "any subdomain"): a link must name one of these
 DEFAULT_HOSTS = ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'youtube-nocookie.com',
                  'www.youtube-nocookie.com', 'facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'fb.watch',
@@ -56,6 +58,12 @@ LIMITS = {
     'omr': {'inputs': (1, 60), 'each': 40 * MB, 'total': 400 * MB, 'ext': ('.jpg', '.jpeg', '.png'), 'timeout': 45 * 60},
     'sing': {'inputs': (1, 1), 'each': 20 * MB, 'total': 20 * MB, 'ext': ('.musicxml', '.xml'), 'timeout': 60 * 60},
     'version': {'inputs': (1, 1), 'each': 20 * MB, 'total': 20 * MB, 'ext': ('.musicxml', '.xml'), 'timeout': 20 * 60},
+    'lyrics': {'inputs': (2, 61), 'each': 40 * MB, 'total': 400 * MB, 'ext': ('.musicxml', '.xml', '.jpg', '.jpeg', '.png'), 'timeout': 60 * 60},
+    'simplepiano': {'inputs': (1, 1), 'each': 20 * MB, 'total': 20 * MB, 'ext': ('.musicxml', '.xml'), 'timeout': 20 * 60},
+    'midi': {'inputs': (1, 1), 'each': 20 * MB, 'total': 20 * MB, 'ext': ('.musicxml', '.xml'), 'timeout': 10 * 60},
+    'chords': {'inputs': (0, 0), 'each': 0, 'total': 0, 'ext': (), 'timeout': 5 * 60},
+    'tags': {'inputs': (1, 1), 'each': 20 * MB, 'total': 20 * MB, 'ext': ('.json',), 'timeout': 90 * 60},
+    'photos': {'inputs': (1, 1), 'each': 20 * MB, 'total': 20 * MB, 'ext': ('.json',), 'timeout': 60 * 60},
 }
 V = '|'.join(SCORE_VERSIONS)
 RESULT_NAMES = {  # the only result files uploaded (PUT /api/mac/jobs/<id>/files/<name>); the Worker checks the same list
@@ -63,6 +71,12 @@ RESULT_NAMES = {  # the only result files uploaded (PUT /api/mac/jobs/<id>/files
     'version': re.compile(rf'^({V})\.(musicxml|mid|pdf)$'),
     'omr': re.compile(rf'^({V})\.(musicxml|mid|pdf|check\.json|check-p\d{{1,3}}\.jpg)$'),
     'sing': re.compile(r'^vocal\.(m4a|wav)$'),
+    'lyrics': re.compile(rf'^({V})\.(musicxml|mid|pdf)$'),
+    'simplepiano': re.compile(r'^clear\.(musicxml|mid|pdf)$'),
+    'midi': re.compile(r'^score\.mid$'),
+    'chords': re.compile(r'^result\.json$'),
+    'tags': re.compile(r'^result\.json$'),
+    'photos': re.compile(r'^(result\.json|page-\d{1,3}\.jpg)$'),
 }
 RESULT_MAX = 95 * MB  # a Worker request body on the free plan is at most 100 MB
 CTYPES = {'.musicxml': 'application/vnd.recordare.musicxml+xml', '.mid': 'audio/midi', '.pdf': 'application/pdf',
@@ -145,7 +159,9 @@ def clean_params(kind, job, hosts) -> dict:
         out['url'] = allowed_link(p['url'], hosts)
     if kind == 'omr' and p.get('sheetTitle'):
         out['sheetTitle'] = _text(p['sheetTitle'])
-    if kind in ('sing', 'version'):
+    if kind == 'lyrics' and p.get('sheetTitle'):
+        out['sheetTitle'] = _text(p['sheetTitle'])
+    if kind in ('sing', 'version', 'lyrics', 'simplepiano'):
         if p.get('scoreTitle'): out['scoreTitle'] = _text(p['scoreTitle'])
         if p.get('key'):
             if not isinstance(p['key'], str) or not re.fullmatch(r'[A-G][#b]?m?( (major|minor))?', p['key']): raise BadJob('bad key')
@@ -160,11 +176,39 @@ def clean_params(kind, job, hosts) -> dict:
         if p.get('octave') is not None:
             if not isinstance(p['octave'], int) or isinstance(p['octave'], bool) or not -2 <= p['octave'] <= 2: raise BadJob('bad octave')
             out['octave'] = p['octave']
-    if kind == 'version':
+    if kind == 'simplepiano':
+        sp = p.get('settings') or {}
+        if not isinstance(sp, dict) or set(sp) - {'level', 'main', 'staccato', 'grace', 'marks'}: raise BadJob('bad Simple piano settings')
+        lv = sp.get('level', 0)
+        if isinstance(lv, bool) or not isinstance(lv, int) or not 0 <= lv <= 100: raise BadJob('bad Simple piano level')
+        if any(k in sp and not isinstance(sp[k], bool) for k in ('main', 'staccato', 'grace', 'marks')): raise BadJob('bad Simple piano settings')
+        out['settings'] = {'level': lv, **{k: sp.get(k, k == 'main') for k in ('main', 'staccato', 'grace', 'marks')}}
+    if kind == 'chords':
+        if p.get('op') == 'search':
+            q = _text(p.get('q'), 200)
+            if not q: raise BadJob('no search words')
+            if p.get('lang', 'auto') not in ('auto', 'vi', 'en'): raise BadJob('bad language')
+            out.update(op='search', q=q, lang=p.get('lang', 'auto'))
+        elif p.get('op') == 'fetch':
+            out.update(op='fetch', url=allowed_link(p.get('url'), CHORD_HOSTS))
+            if not out['url'].startswith('https://'): raise BadJob('link is not allowed')
+        else: raise BadJob('bad chords op')
+    if kind == 'tags':
+        if p.get('mode') not in ('autotag', 'collections'): raise BadJob('bad tags mode')
+        out['mode'] = p['mode']
+        if p['mode'] == 'collections':
+            look = p.get('look') or []
+            if not isinstance(look, list) or any(x not in ('work', 'singer', 'composer', 'language', 'occasion', 'printed') for x in look): raise BadJob('bad look')
+            out['look'] = look
+    if kind == 'photos':
+        album = _text(p.get('album') or 'SHEET', 100)
+        if not album or '/' in album or album.startswith('.'): raise BadJob('bad album name')
+        out['album'] = album
+    if kind in ('version', 'lyrics'):
         if p.get('sourceVersion'):
             if p['sourceVersion'] not in SCORE_VERSIONS: raise BadJob('bad source version')
             out['sourceVersion'] = p['sourceVersion']
-        if p.get('sourceUrl'): out['sourceUrl'] = allowed_link(p['sourceUrl'], hosts)
+        if p.get('sourceUrl') and kind == 'version': out['sourceUrl'] = allowed_link(p['sourceUrl'], hosts)
     return out
 
 
@@ -194,6 +238,10 @@ def sniff(path: Path, ext: str):
     with open(path, 'rb') as f: head = f.read(16)
     if ext == '.jpg' and not head.startswith(b'\xff\xd8\xff'): raise BadJob('a page is not a JPEG')
     if ext == '.png' and not head.startswith(b'\x89PNG\r\n\x1a\n'): raise BadJob('a page is not a PNG')
+    if ext == '.json':
+        try: data = json.loads(path.read_bytes())
+        except ValueError: raise BadJob('a JSON input is not JSON')
+        if not isinstance(data, dict): raise BadJob('a JSON input is not an object')
     if ext in ('.musicxml', '.xml'):
         data = path.read_bytes()
         if not data.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'<') or b'<score-partwise' not in data[:256 * 1024]:
@@ -376,6 +424,7 @@ class Runner:
             for k, v in (s.get('files') or {}).items():
                 names += v if isinstance(v, list) else [v]
         names += list(((result.get('vocal') or {}).get('files') or {}).values())
+        names += [n for n in result.get('files') or [] if n not in names]  # midi, chords, tags, photos
         if not names: raise RuntimeError('no result files')
         for n in names:
             if not isinstance(n, str) or not RESULT_NAMES[kind].fullmatch(n): raise RuntimeError(f'unexpected result name {n!r}')

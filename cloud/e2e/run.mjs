@@ -189,6 +189,32 @@ async function main() {
     return { dry: dry.files.length, act: !!r.activity, again: again.files.length, by: xml.includes(`<creator type="arranger">${r.by}</creator>`) };
   }, sp.id);
   check(cr.dry === 1 && cr.act && cr.again === 0 && cr.by, `score credits brought up to date in the engine (${JSON.stringify(cr)})`);
+  // 3d. what needs the Mac queues a job instead of a 501: Simple piano's main note, Find chords, the Photos album
+  await A.page.goto(`${base}/#/item/${sp.id}`, { waitUntil: 'networkidle0' });
+  await A.page.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).catch(() => {});
+  await A.page.click('#sc-simple');
+  await A.page.waitForSelector('.sp-panel [data-k="main"]', { timeout: 15000 });
+  await A.page.click('.sp-panel [data-k="main"]');
+  const mainUi = await A.page.waitForFunction(() => { const n = document.querySelector('.sp-panel [data-a="new"]'); return n && !n.disabled && /on the Mac/.test(document.querySelector('#sp-count').textContent)
+    ? { thisOff: document.querySelector('.sp-panel [data-a="this"]').disabled } : false; }, { timeout: 60000 }).then((h) => h.jsonValue()).catch(() => null);
+  check(mainUi?.thisOff === true, 'Simple piano: main note only says it is made on the Mac; only Save as new is offered');
+  if (mainUi) await A.page.click('.sp-panel [data-a="new"]');
+  const queued = async (kind) => A.page.waitForFunction(async (k) => (await (await fetch('/api/jobs')).json()).find((j) => j.kind === k && j.status === 'queued') || false, { timeout: 15000 }, kind).then((h) => h.jsonValue()).catch(() => null);
+  const spJob = await queued('simplepiano');
+  check(spJob?.gen === true, `Save as new queued a simplepiano job for the Mac (${spJob?.id})`);
+  await A.page.goto(`${base}/#/add-chords`, { waitUntil: 'networkidle0' });
+  await A.page.waitForSelector('#cs-q', { timeout: 10000 });
+  await A.page.type('#cs-q', 'grace');
+  await A.page.keyboard.press('Enter');
+  const chJob = await queued('chords');
+  const waiting = await A.page.waitForFunction(() => /Waiting for the Mac/.test(document.querySelector('#cs-results')?.textContent || ''), { timeout: 10000 }).then(() => true).catch(() => false);
+  check(chJob && waiting, 'Find chords queues a chords job and shows it waits for the Mac');
+  await A.page.goto(`${base}/#/add-sheets`, { waitUntil: 'networkidle0' });
+  await A.page.waitForSelector('#pi-go', { timeout: 10000 });
+  await A.page.click('#pi-go');
+  const phJob = await queued('photos');
+  check(phJob?.title?.includes('SHEET'), 'Add sheet music queues a photos job for the Mac (album SHEET)');
+  await A.page.evaluate(async () => { for (const j of (await (await fetch('/api/jobs')).json()).filter((x) => x.status === 'queued')) await fetch(`/api/jobs/${j.id}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); return true; });
   check(engineCalls.length === 0, `no engine feature reached the Worker (${engineCalls.join(', ')})`);
 
   // 4. device B (iPhone, a fresh browser = new device cookie) → one captured alert

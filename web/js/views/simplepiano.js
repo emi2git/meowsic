@@ -80,6 +80,7 @@ export async function simplePiano(view, it, host) {
   let prev = null, busy = false, shown = false, seq = 0, timer = 0;
   const stat = () => {
     if (!prev) return 'Working…';
+    if (prev.mainOnMac) return 'Main note only is made on the Mac: the preview shows the rest. Save as new version queues it.';
     if (!prev.changed) return 'No change with these settings';
     const a = prev.before, b = prev.after, f = prev.found || {};
     const bits = [`Rests ${a.rests} → ${b.rests}`];
@@ -101,7 +102,7 @@ export async function simplePiano(view, it, host) {
   const count = $('#sp-count', panel), level = $('#sp-level', panel);
   const draw = () => {
     count.textContent = stat();
-    for (const b of panel.querySelectorAll('[data-a="new"],[data-a="this"]')) b.disabled = busy || !prev?.changed;
+    for (const b of panel.querySelectorAll('[data-a="new"],[data-a="this"]')) b.disabled = busy || !prev?.changed || (b.dataset.a === 'this' && !!prev?.mainOnMac);
     const pb = panel.querySelector('.sp-play'); if (pb) pb.textContent = view.player?.playing ? 'Pause' : 'Play';
   };
   const load = async () => {
@@ -143,7 +144,9 @@ export async function simplePiano(view, it, host) {
     try {
       const j = await api(`/items/${encodeURIComponent(it.id)}/simplepiano`, { ...s, mode, sha: prev.sha });
       await close(true);
-      if (mode === 'new') {
+      if (j.mode === 'job') { // the cloud: main note only is a Mac job; the new version appears when the Mac is done
+        toast('Queued on the Mac: the Simple piano version appears when it is done', { label: 'Jobs', run: () => go('#/add') });
+      } else if (mode === 'new') {
         toast(`Saved as a new Simple piano version — this score is unchanged`, { label: 'Activities', run: () => go('#/activity') });
         go(`#/item/${encodeURIComponent(j.item.id)}`);
       } else {

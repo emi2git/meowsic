@@ -43,10 +43,13 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
   as on the Mac today).
 
 ## Contract details M-MAC uses (beyond the build plan; M-CF please match or tell M-MAC)
-- Lyrics jobs: not taken by the helper; the Worker refuses them in the cloud (501 macOnly).
+- Kinds (cloudflare-features): also `lyrics`, `simplepiano` (main note), `midi`, `chords` (Find chords online), `tags`
+  (the offline tag AI), `photos` (the Photos album; never the real library in tests: `MEOWSIC_FAKE_PHOTOS` from the stub
+  engines). lyrics runs `lyricsfit.lyrics_runner` like the Mac server; the others run directly in `run_job.py` (`DIRECT`).
+  Limits, params and result names per kind: `helper.py` `LIMITS`, `clean_params`, `RESULT_NAMES`; `cloud/README.md`.
 - Every input carries its sha256 (audio uploads too: the Worker hashes them); an input without one is refused.
 - Claim answer `job`: `{id, kind, title, params, inputs: [{name, key, size, sha256}]}`; `id` matches `[A-Za-z0-9_-]{1,64}`.
-  Kinds asked for: `transcribe`, `omr`, `sing`, `version` (settings `kinds`).
+  Kinds asked for: `transcribe`, `omr`, `sing`, `version`, `lyrics`, `simplepiano`, `midi`, `chords`, `tags`, `photos` (settings `kinds`).
 - Inputs and params per kind:
   - transcribe: `params.url` (a YouTube / Facebook link) **or** one audio / video input (`.mp3 .m4a .aac .wav .aif(f) .flac .ogg .opus .mp4 .mov .m4v .webm`, ≤ 500 MB); `outputs` (score versions), `artist`, `tags`.
   - omr: 1–60 page inputs (`.jpg/.jpeg/.png`, ≤ 40 MB each, ≤ 400 MB in all), in page order; `sheetTitle` (shown in the score's source), `artist`, `tags` (the sheet's).

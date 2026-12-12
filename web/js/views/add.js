@@ -11,6 +11,7 @@ import { keySelect } from './chordsview.js';
 import { sheetUrl } from '../sheet-art.js';
 import { isTouch, isDesktop } from '../device.js';
 import { photoImportView } from './photoimport.js';
+import { macJob, jobNote } from '../macjob.js';
 
 const titleCase = (s) => s.replace(/\s+/g, ' ').trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase());
 const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
@@ -235,7 +236,11 @@ export function addChordsView(main) {
       const n = ++searching;
       $('#cs-results', main).innerHTML = '<li class="muted pad">Searching…</li>';
       const lang = chordState.src === 'auto' ? 'auto' : chordState.src;
-      const res = await store.api('GET', `/chords/search?q=${encodeURIComponent(chordState.q)}&lang=${lang}`, undefined, { queue: false });
+      let res;
+      if (store.cloud) { // the cloud: a 'chords' job the Mac runs (only on Search / Enter, not per key)
+        try { res = await macJob({ kind: 'chords', op: 'search', q: chordState.q.trim(), lang }, (j) => { if (n === searching) $('#cs-results', main).innerHTML = `<li class="muted pad">${esc(jobNote(j))}</li>`; }); }
+        catch (e) { if (n === searching) $('#cs-results', main).innerHTML = `<li class="muted pad">${esc(e.message)}</li>`; return; }
+      } else res = await store.api('GET', `/chords/search?q=${encodeURIComponent(chordState.q)}&lang=${lang}`, undefined, { queue: false });
       if (n !== searching) return;
       all = (res?.results || []).map((c) => ({ ...c, key: c.key || '' }));
       if (!res) { $('#cs-results', main).innerHTML = '<li class="muted pad">Chord search needs the Mac.</li>'; return; }
@@ -251,7 +256,7 @@ export function addChordsView(main) {
       : `<li class="muted pad">No results for “${esc(chordState.q)}”.</li>`;
   };
   let t;
-  $('#cs-q', main).oninput = (e) => { chordState.q = e.target.value; clearTimeout(t); t = setTimeout(drawResults, store.mode === 'mock' ? 200 : 450); };
+  $('#cs-q', main).oninput = (e) => { chordState.q = e.target.value; clearTimeout(t); if (!store.cloud) t = setTimeout(drawResults, store.mode === 'mock' ? 200 : 450); };
   $('#cs-form', main).onsubmit = (e) => { e.preventDefault(); $('#cs-q', main).blur(); drawResults(); };
   $('#cs-src', main).onclick = (e) => { const b = e.target.closest('[data-s]'); if (!b) return; chordState.src = b.dataset.s; main.querySelectorAll('#cs-src button').forEach((x) => x.classList.toggle('on', x === b)); drawResults(); };
   $('#cs-results', main).onclick = (e) => {
@@ -266,6 +271,14 @@ export function addChordsView(main) {
 
 // the chords of one search result, from the Mac: {text, key, capo, …} or {error}. Never an empty chart.
 async function fetchChart(c) {
+  if (store.cloud) { // the cloud: a 'chords' job the Mac runs
+    try {
+      const body = await macJob({ kind: 'chords', op: 'fetch', url: c.url });
+      const text = body?.text ?? (body?.lines ? toChordPro(body.lines) : '');
+      if (!String(text).trim()) return { error: 'No chords came back for this song.' };
+      return { ...body, text };
+    } catch (e) { return { error: e.message }; }
+  }
   try {
     const r = await fetch(`/api/chords/fetch?url=${encodeURIComponent(c.url)}`);
     const body = await r.json().catch(() => ({}));

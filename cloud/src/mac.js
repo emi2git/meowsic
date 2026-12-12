@@ -24,7 +24,7 @@ import { JOB_KINDS, jobJson, recordFailure } from './jobs.js';
 const SCORE_VERSIONS = ['original', 'vocal', 'lead', 'duet', 'accomp', 'clear', 'pro', 'easy'];
 import { writeItem, getItem, stavesOf, bumpGen } from './library.js';
 import { itemKey, putScoreText } from './scores.js';
-import { logEvent } from './undo.js';
+import { logEvent, recordUndo } from './undo.js';
 import { serveKey } from './files.js';
 
 export const LEASE_S = 300;
@@ -38,6 +38,7 @@ const T = {
   m4a: { max: 60 * MB, type: 'audio/mp4' },
   wav: { max: 95 * MB, type: 'audio/wav' },
   json: { max: 1 * MB, type: 'application/json' },
+  photo: { max: 25 * MB, type: 'image/jpeg' }, // a page from the Photos album (files.js: 25 MB per page)
 };
 const SCORE_FILES = [[new RegExp(`^${V}\\.musicxml$`), 'musicxml'], [new RegExp(`^${V}\\.mid$`), 'midi'], [new RegExp(`^${V}\\.pdf$`), 'pdf']];
 export const RESULTS = {
@@ -47,7 +48,14 @@ export const RESULTS = {
   sing: [[/^vocal\.m4a$/, 'm4a'], [/^vocal\.wav$/, 'wav']],
   tags: [[/^result\.json$/, 'json']],
   organize: [[/^result\.json$/, 'json']],
+  lyrics: SCORE_FILES,
+  simplepiano: SCORE_FILES,
+  midi: [[/^score\.mid$/, 'midi']],
+  chords: [[/^result\.json$/, 'json']],
+  photos: [[/^page-[0-9]{1,3}\.jpg$/, 'photo'], [/^result\.json$/, 'json']],
 };
+// jobs whose new scores are versions of the score they read (same song group)
+const FROM_SCORE = ['version', 'lyrics', 'simplepiano'];
 
 const ascii = (b, s, e) => String.fromCharCode(...b.slice(s, e));
 function checkType(kind, b) {
@@ -56,7 +64,7 @@ function checkType(kind, b) {
   if (kind === 'm4a') return ascii(b, 4, 8) === 'ftyp';
   if (kind === 'wav') return ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 12) === 'WAVE';
   if (kind === 'pdf') return ascii(b, 0, 5) === '%PDF-';
-  if (kind === 'jpg') return b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (kind === 'jpg' || kind === 'photo') return b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
   if (kind === 'json') { try { JSON.parse(new TextDecoder().decode(b)); return true; } catch { return false; } }
   return false;
 }
@@ -168,7 +176,7 @@ async function makeScores(env, j, outs, result) {
   if (!specs.length) throw new HttpError(400, 'No score was uploaded (PUT …/files/<version>.musicxml first)');
   for (const sp of specs) if (!byName.has(sp.files.musicxml)) throw new HttpError(400, `Upload ${String(sp.files.musicxml).slice(0, 60)} first`);
   let src = null;
-  if (j.kind === 'version') src = await getItem(env, params.fromItemId);
+  if (FROM_SCORE.includes(j.kind)) { src = await getItem(env, params.fromItemId); if (!src || src.deleted) throw new HttpError(409, 'The score it was made from is gone'); }
   const groupId = src?.groupId || uid('g');
   if (src && !src.groupId) await env.DB.prepare('UPDATE score SET group_id=? WHERE item_id=?').bind(groupId, src.id).run();
   const ids = [];
@@ -179,7 +187,7 @@ async function makeScores(env, j, outs, result) {
       id: uid('m'), kind: 'score', title: str(sp.title) || j.title, artist: str(sp.artist ?? params.artist ?? src?.artist, 200), album: str(sp.album, 200),
       tags: Array.isArray(sp.tags) ? sp.tags.map(String).slice(0, 50) : Array.isArray(params.tags) ? params.tags : (src?.tags || []).filter((x) => x !== 'Verified'),
       createdAt: t, updatedAt: t, originAt: t, version,
-      source: str(sp.source) || (j.kind === 'version' && src ? `From the score “${src.title}”` : j.source), sourceUrl: str(sp.sourceUrl, 600) || params.url || src?.sourceUrl || '', groupId,
+      source: str(sp.source) || (src ? `From the score “${src.title}”` : j.source), sourceUrl: str(sp.sourceUrl, 600) || params.url || src?.sourceUrl || '', groupId,
       key: str(sp.key ?? '', 20), bpm: Number.isFinite(sp.bpm) ? sp.bpm : null,
     };
     await writeItem(env, it, { isNew: true });
@@ -199,6 +207,64 @@ async function makeScores(env, j, outs, result) {
   return ids;
 }
 
+/** midi: the score's <id>.mid made again, when the score is still the one the Mac read (else nothing changes). */
+async function saveMidi(env, j, params, outs) {
+  const o = outs.find((x) => x.name === 'score.mid');
+  if (!o) throw new HttpError(400, 'Upload score.mid first');
+  const it = await getItem(env, params.fromItemId);
+  if (!it || it.kind !== 'score' || !it.musicxml) throw new HttpError(409, 'The score is gone');
+  const f = await env.DB.prepare('SELECT sha256 FROM item_file WHERE item_id=? AND name=?').bind(it.id, it.musicxml).first();
+  if (!f?.sha256 || f.sha256 !== params.sha256 || it.musicxml !== params.musicxml) return { stale: true, ids: [] }; // changed meanwhile: queue it again
+  const name = `${it.id}.mid`;
+  await copy(env, o.key, itemKey(it.id, name), 'audio/midi');
+  await env.DB.prepare('UPDATE score SET midi=? WHERE item_id=?').bind(name, it.id).run();
+  await logEvent(env, 'midi', `MIDI made again: ${it.title}`, 'From the score as it is now');
+  return { ids: [it.id], midi: name };
+}
+
+/** photos: result.json {songs: [{title, pages: [{file, photoId, sha256, takenAt}]}]} -> one sheet per song (Undo: Trash). */
+async function savePhotos(env, j, params, outs) {
+  const o = outs.find((x) => x.name === 'result.json');
+  if (!o) throw new HttpError(400, 'Upload result.json first');
+  let r;
+  try { r = JSON.parse(await outText(env, o.key)); } catch { throw new HttpError(400, 'result.json is not JSON'); }
+  const songs = Array.isArray(r?.songs) ? r.songs.slice(0, 60) : [];
+  const byName = new Map(outs.map((x) => [x.name, x]));
+  const str = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n) : '');
+  const album = str(params.album, 100) || 'SHEET';
+  const ids = [], titles = [], t = now();
+  let skipped = 0;
+  for (const sg of songs) {
+    const pages = [];
+    for (const p of Array.isArray(sg?.pages) ? sg.pages.slice(0, 60) : []) {
+      const f = p && byName.get(p.file);
+      if (!f || f.type !== 'photo') continue;
+      const sha = /^[0-9a-f]{64}$/.test(p.sha256 || '') ? p.sha256 : '';
+      const pid = str(p.photoId, 200);
+      if ((sha && await env.DB.prepare('SELECT 1 FROM sheet_page WHERE sha256=? LIMIT 1').bind(sha).first())
+        || (pid && await env.DB.prepare("SELECT 1 FROM photo_handled WHERE photo_id=? AND state='added'").bind(pid).first())) { skipped++; continue; }
+      pages.push({ f, sha, pid, at: Number.isFinite(p.takenAt) ? p.takenAt : null });
+    }
+    if (!pages.length) continue;
+    const it = { id: uid('s'), kind: 'sheet', title: str(sg.title, 300) || 'Untitled', artist: '', tags: [], createdAt: t, updatedAt: t, originAt: pages[0].at || t, source: 'photos', pages: 0 };
+    await writeItem(env, it, { isNew: true });
+    const st = [];
+    for (const [k, p] of pages.entries()) {
+      const name = `${it.id} ${k + 1}.jpg`;
+      await copy(env, p.f.key, itemKey(it.id, name), 'image/jpeg');
+      st.push(env.DB.prepare('INSERT INTO sheet_page(item_id, page, file, sha256, captured_at, photo_id) VALUES (?,?,?,?,?,?)').bind(it.id, k + 1, name, p.sha || null, p.at, p.pid || null));
+      if (p.pid) st.push(env.DB.prepare(`INSERT INTO photo_handled(photo_id, sha256, album, state, at, item_id, import_id) VALUES (?,?,?,'added',?,?,?)
+        ON CONFLICT(photo_id) DO UPDATE SET state='added', at=excluded.at, item_id=excluded.item_id, import_id=excluded.import_id`).bind(p.pid, p.sha || null, album, t, it.id, j.id));
+    }
+    st.push(env.DB.prepare('UPDATE sheet SET pages=? WHERE item_id=?').bind(pages.length, it.id));
+    await env.DB.batch(st);
+    ids.push(it.id); titles.push(it.title);
+  }
+  await env.DB.prepare('INSERT INTO photo_check(album, at) VALUES (?, ?) ON CONFLICT(album) DO UPDATE SET at=excluded.at').bind(album, t).run();
+  if (ids.length) await recordUndo(env, 'photo-import', { op: 'created', ids, titles }, `Added ${ids.length} sheet${ids.length === 1 ? '' : 's'} from Photos`, `From the album “${album}” on the Mac`);
+  return { ids, skipped };
+}
+
 export async function done(request, env, id) {
   const j = await heldJob(request, env, id);
   const b = await readJson(request, 1 * MB, { optional: true });
@@ -206,7 +272,16 @@ export async function done(request, env, id) {
   const outs = (await env.DB.prepare('SELECT name, key, size, type FROM job_output WHERE job_id=?').bind(id).all()).results;
   const params = JSON.parse(j.params || '{}');
   let saved = null;
-  if (['transcribe', 'omr', 'version'].includes(j.kind)) saved = await makeScores(env, j, outs, result);
+  if (['transcribe', 'omr', ...FROM_SCORE].includes(j.kind)) {
+    saved = await makeScores(env, j, outs, result);
+    if (j.kind !== 'transcribe' && j.kind !== 'omr' && j.kind !== 'version') { // a new version of a score: undoable for 24 h (it goes to the Trash)
+      const src = await getItem(env, params.fromItemId);
+      const what = j.kind === 'lyrics' ? ['lyrics-fit', 'Fitted lyrics', 'New score with the words from a sheet (the score it came from is untouched)']
+        : ['simple-piano', 'Simple piano', 'New version, main note only (the score it came from is untouched)'];
+      await recordUndo(env, what[0], { op: 'created', ids: saved, titles: saved.map(() => src?.title || j.title) }, `${what[1]}: ${src?.title || j.title}`, what[2]);
+    }
+  } else if (j.kind === 'midi') saved = await saveMidi(env, j, params, outs);
+  else if (j.kind === 'photos') saved = await savePhotos(env, j, params, outs);
   else if (j.kind === 'sing') {
     const vf = result?.vocal?.files || {};
     const o = outs.find((x) => x.name === (vf.m4a || 'vocal.m4a'));

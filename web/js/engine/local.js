@@ -41,16 +41,29 @@ const SP_KEYS = ['level', 'main', 'staccato', 'grace', 'marks'];
 const spSettings = (b) => ({ main: false, ...Object.fromEntries(SP_KEYS.filter((k) => k in (b || {})).map((k) => [k, b[k]])) }); // main note: a Mac job
 const spWhat = (a, b, s) => `${a.rests} → ${b.rests} rests${s.level ? `, level ${s.level}` : ''}`;
 
+// "Main note only" needs music21 (the Mac): the preview leaves it out and says so; Save as new queues a Mac job
 async function spPreview(id, body) {
   const cur = await getScore(id);
-  const p = await engine.call('simplepiano_preview', { xml: cur.text, settings: spSettings(body) });
-  return { ...p, sha: await engine.sha(cur.text) };
+  const s = spSettings(body);
+  const p = await engine.call('simplepiano_preview', { xml: cur.text, settings: { ...s, main: false } });
+  return { ...p, ...(s.main ? { mainOnMac: true, changed: true } : {}), sha: await engine.sha(cur.text) };
+}
+
+async function spJob(id, s) {
+  const r = await fetch('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'simplepiano', fromItemId: id, settings: s }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw fail(r.status, typeof j.detail === 'string' ? j.detail : `Not queued (${r.status})`);
+  return { ok: true, mode: 'job', job: j };
 }
 
 async function spSave(id, body) {
   const s = spSettings(body);
   const first = await getScore(id);
   if (body.sha && body.sha !== (await engine.sha(first.text))) throw fail(409, 'This score was changed since the preview — open Simple piano again');
+  if (s.main) {
+    if (body.mode !== 'new') throw fail(409, 'Main note only runs on the Mac: use Save as new version (the Mac makes it)');
+    return spJob(id, s);
+  }
   if (body.mode === 'new') {
     const p = await engine.call('simplepiano_preview', { xml: first.text, settings: s });
     if (!p.changed) throw fail(422, 'Nothing to change with these settings');

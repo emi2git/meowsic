@@ -82,6 +82,9 @@ const API = [
   r('PATCH', `/api/feedback/${ID}`, ({ request, env, m }) => lib.patchFeedback(request, env, d(m[1]))),
   r('DELETE', `/api/feedback/${ID}`, ({ env, m }) => lib.removeFeedback(env, d(m[1]))),
   r('GET', '/api/failures', ({ request, env }) => lib.listFailures(request, env)),
+  r('POST', '/api/ai/autotag', ({ request, env }) => jobs.aiJob(request, env, 'autotag')),
+  r('POST', '/api/ai/collections', ({ request, env }) => jobs.aiJob(request, env, 'collections')),
+  r('GET', '/api/ai/status', () => json({ cloud: true, runsOn: 'mac', detail: 'The tag AI runs on the Mac: a job waits until the Mac helper takes it.' })),
   r('POST', `/api/failures/${ID}/retry`, ({ env, m }) => jobs.retryFailure(env, d(m[1]))),
   r('GET', '/api/admin/usage', ({ env, user }) => { needAdmin(user); return admin.usageJson(env); }),
 ];
