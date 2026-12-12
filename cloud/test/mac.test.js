@@ -188,7 +188,10 @@ describe('Mac helper API: backup scope', () => {
     const t = await j(await mac('/api/mac/backup/tables', { token: BACKUP_TOKEN }));
     const names = t.tables.map((x) => x.name);
     for (const name of ['item', 'score', 'users', 'devices', 'visits', 'job', 'info_mark', 'photo_check', 'photo_handled']) expect(names).toContain(name);
-    expect(names).not.toContain('d1_migrations');
+    // d1_migrations too: a D1 restored from the backup must know which migrations it has (wrangler d1 migrations apply)
+    expect(names).toContain('d1_migrations');
+    const mig = await j(await mac('/api/mac/backup/table/d1_migrations', { token: BACKUP_TOKEN }));
+    expect(mig.rows.map((r) => r.name)).toEqual(expect.arrayContaining(['0001_init.sql', '0003_device_session.sql']));
     expect(t.tables.find((x) => x.name === 'item')).toMatchObject({ sql: expect.stringContaining('CREATE TABLE'), rows: expect.any(Number) });
     expect(t.indexes.length).toBeGreaterThan(0);
     for (let i = 0; i < 3; i++) await call('/api/items', { body: { kind: 'chords', title: `Backup ${i}`, text: 'x' } });

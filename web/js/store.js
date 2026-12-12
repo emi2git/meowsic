@@ -8,6 +8,7 @@
 import { buildMock } from './mock.js';
 import { parseChordPro } from './chordchart.js';
 import * as saved from './saved.js';
+import { sha256Hex } from './sha256.js';
 
 const KEY = 'meowsic-mock-v6';
 const VIEW_ONLY = new Set(['transpose', 'zoom', 'rate']); // how an item is viewed, not what it is: no Last modified bump
@@ -265,7 +266,7 @@ export const store = {
     const fd = new FormData();
     fd.append('file', file, file.name); fd.append('title', job.title); fd.append('outputs', JSON.stringify(job.outputs)); fd.append('source', job.source || '');
     try {
-      const r = await fetch('/api/jobs/upload', { method: 'POST', body: fd });
+      const r = await fetch('/api/jobs/upload', { method: 'POST', body: fd, headers: { 'X-Content-Sha256': await sha256Hex(file) } });
       const s = await r.json();
       if (!r.ok) throw new Error(s.detail || 'Upload failed');
       Object.assign(j, s);

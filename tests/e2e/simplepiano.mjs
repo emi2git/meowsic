@@ -8,7 +8,7 @@
 import './live-guard.mjs'; // refuses the live app / library
 import puppeteer from 'puppeteer-core';
 const BASE = process.env.BASE || 'http://localhost:5361/';
-const SHOTS = process.env.SHOTS || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/smooth';
+const SHOTS = process.env.SHOTS || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/smooth';
 const ID = process.env.ID, SHEET = process.env.SHEET;
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--autoplay-policy=no-user-gesture-required'] });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

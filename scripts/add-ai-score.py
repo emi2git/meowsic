@@ -1,11 +1,11 @@
-#!/Users/<you>/git/apps/meowsic/server/.venv/bin/python
+#!/usr/bin/env python3
 """Add a score Claude composed to Meowsic (listed under Scores, source "Meowsic").
 
 Usage:
   add-ai-score.py score.musicxml --title "…" --artist "<the song's real artist>" [--tags "A,B"]
                           [--key "C major"] [--bpm 90] [--version lead] [--server https://localhost:5180] [--force]
 
-Runs with the Meowsic server venv's python (music21; see the shebang). It:
+Runs with the Meowsic server venv's python (music21): started with another python it re-runs itself with server/.venv's. It:
   1. parses the MusicXML (.musicxml / .xml / .mxl) with music21 — exit 2 if it does not parse;
   2. checks every bar of every part (each voice) adds up to its time signature — lists the
      bars that don't and exits 3, unless --force;
@@ -18,6 +18,7 @@ Only local hosts (localhost, *.local, loopback / private LAN addresses) are ever
 import argparse
 import ipaddress
 import json
+import os
 import socket
 import ssl
 import sys
@@ -26,6 +27,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
+
+_VENV_PY = Path(__file__).resolve().parent.parent / 'server' / '.venv' / 'bin' / 'python'
+if _VENV_PY.exists() and Path(sys.prefix).resolve() != _VENV_PY.parent.parent.resolve():
+    os.execv(str(_VENV_PY), [str(_VENV_PY), __file__, *sys.argv[1:]])
 
 CA = Path.home() / 'Documents/Meowsic/certs/meowsic-ca.pem'
 AI_SOURCE = 'Meowsic'  # the source of every score Claude writes; the artist is the song's real one

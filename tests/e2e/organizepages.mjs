@@ -20,7 +20,7 @@ import './live-guard.mjs'; // refuses the live app / library
 import puppeteer from 'puppeteer-core';
 const BASE = process.env.BASE || 'http://localhost:5190/';
 const DATA = process.env.DATA || '';
-const SHOTS = process.env.SHOTS || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/organizepages';
+const SHOTS = process.env.SHOTS || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/organizepages';
 fs.mkdirSync(SHOTS, { recursive: true });
 const health = await fetch(BASE + 'api/health').then((r) => r.json());
 if (!health.ok || /Documents\/Meowsic/.test(health.data)) { console.log('refusing: not a test server', health); process.exit(2); }

@@ -11,8 +11,10 @@ async function privKey(jwk = JSON.parse(env.TEST_PRIVATE_JWK)) {
 }
 
 /** A JWT like Access makes. opts.claims override; opts.key: another CryptoKey (bad signature); opts.header override. */
+// one Access sign-in per test run: like a browser, every call of a user sends a token with the same issue time
+const T0 = Math.floor(Date.now() / 1000);
 export async function jwt(email, opts = {}) {
-  const t = Math.floor(Date.now() / 1000);
+  const t = T0;
   const header = { alg: 'RS256', kid: 'test-key-1', typ: 'JWT', ...(opts.header || {}) };
   const claims = { aud: [env.ACCESS_AUD], iss: env.DEV_ISSUER, email, sub: 'u-' + email, iat: t, nbf: t, exp: t + 3600, type: 'app', ...(opts.claims || {}) };
   const body = `${b64uJson(header)}.${b64uJson(claims)}`;
@@ -82,4 +84,15 @@ export function png(seed = 0) {
 
 export async function mails(kind) {
   return (await env.DB.prepare('SELECT * FROM email_log WHERE kind=? ORDER BY id').bind(kind).all()).results;
+}
+
+/** A top-level page load (as a browser sends it): the only kind of request that makes a device row. */
+export const nav = (path, o = {}) => call(path, { ...o, headers: { Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document', ...(o.headers || {}) } });
+export const cookieOf = (r) => /mz_device=([0-9a-f]{32})/.exec(r.headers.get('set-cookie') || '')?.[1] || '';
+/** A new device of `email` (a page load without a cookie): its id. o: call options (ua via headers, ip, token). */
+export async function newDevice(email, o = {}) {
+  const r = await nav('/', { as: email, ...o });
+  const id = cookieOf(r);
+  if (!id) throw new Error(`no device cookie (${r.status})`);
+  return id;
 }

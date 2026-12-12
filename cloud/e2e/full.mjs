@@ -159,9 +159,12 @@ async function main() {
   const sing = await post('/api/jobs', { kind: 'sing', fromItemId: lib.score.id });
   const upload = await page.evaluate(async () => {
     const fd = new FormData();
-    fd.append('file', new File([new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 1, 2, 3, 4])], 'e2e-audio.m4a', { type: 'audio/mp4' }));
+    const file = new File([new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 1, 2, 3, 4])], 'e2e-audio.m4a', { type: 'audio/mp4' });
+    fd.append('file', file);
     fd.append('title', 'E2E audio song'); fd.append('outputs', 'original');
-    const r = await fetch('/api/jobs/upload', { method: 'POST', body: fd });
+    // the app's own hashing (web/js/sha256.js, as store.uploadJob does): the Worker does not hash uploads
+    const { sha256Hex } = await import('/js/sha256.js');
+    const r = await fetch('/api/jobs/upload', { method: 'POST', body: fd, headers: { 'X-Content-Sha256': await sha256Hex(file) } });
     return { status: r.status, body: await r.json() };
   });
   check([link, omr, sing, upload].every((r) => r.status === 201 && r.body.status === 'queued'), `4 jobs queued from the app (${[link, omr, sing, upload].map((r) => r.status).join(', ')})`);
@@ -239,6 +242,13 @@ async function main() {
   const cr = cmp.code === 0 ? JSON.parse(cmp.out) : { err: (cmp.err || cmp.out).slice(-400) };
   const rows = cr.tables ? Object.values(cr.tables).reduce((n, t) => n + (t.a?.[0] || 0), 0) : 0;
   check(cmp.code === 0 && cr.ok, `restored D1 = the Worker's D1: ${cr.tables ? Object.keys(cr.tables).length : 0} tables, ${rows} rows, digests ${cr.ok ? 'equal' : 'DIFFER: ' + JSON.stringify(cr.mismatch || cr.err)}`);
+  // the restored D1 knows its migrations: `wrangler d1 migrations apply` has nothing to do (and does not fail on
+  // 0003's ALTER TABLE, which it would if d1_migrations were missing)
+  const migNames = (p) => d1(p, 'SELECT name FROM d1_migrations ORDER BY id').map((x) => x.name).join(',');
+  check(migNames(restoreState) === migNames(state) && migNames(state).includes('0003_'), `the restored D1 has d1_migrations (${migNames(restoreState)})`);
+  let applied = null;
+  try { applied = wrangler(['d1', 'migrations', 'apply', 'DB', '--local', '--env', 'dev', '--persist-to', restoreState]); } catch (e) { applied = 'FAILED: ' + String(e.stderr || e.message).slice(-300); }
+  check(/No migrations to apply/i.test(applied || ''), `wrangler d1 migrations apply on the restored D1: nothing to apply (${String(applied).trim().split('\n').pop().slice(0, 160)})`);
   const live = d1(state, 'SELECT month, class_a, class_b FROM r2_usage'), back = d1(restoreState, 'SELECT month, class_a, class_b FROM r2_usage');
   check(live.length === back.length && back.every((b) => { const l = live.find((x) => x.month === b.month); return l && l.class_a === b.class_a && l.class_b - b.class_b === br.r2.downloaded; }),
     `the R2 meter: the backup's ${br.r2.downloaded} downloads are its only change (${JSON.stringify(live)} vs ${JSON.stringify(back)})`);

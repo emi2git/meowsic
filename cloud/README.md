@@ -1,7 +1,7 @@
 # Meowsic on Cloudflare (`cloud/`)
 
 The Mac's FastAPI + SQLite server, rebuilt as one Cloudflare Worker on the **free plan**:
-Worker (thin storage / API, no heavy work) + **D1** (metadata) + **R2** (files) + **send_email** (alerts to the admin)
+Worker (thin storage / API, no heavy work) + **D1** (metadata) + **R2** (files) + alerts and access requests on `/admin` (email optional, off by default)
 + **Turnstile** (request access) + a **cron** trigger. The web app (`web/`) is unchanged apart from three small edits:
 it talks to the same `/api` paths and gets the same JSON. AI jobs stay on the Mac (`mac/helper.py`);
 score editing runs in the browser (Pyodide engine). The Mac side (`mac/`: helper, exporter, backup) is merged here.
@@ -14,11 +14,11 @@ iPhone / iPad / Mac browser ── PWA (web/, unchanged ES modules, sw.js)
         │ https://<your host>   (one origin: app, /api, /admin, /request-access)
         ▼
 Cloudflare Access (Google login, policy = named emails)  ── Bypass: /request-access, /api/request-access
-        │                                                 ── Service Token: /api/mac/*
+        │                                                 ── Service Auth (service token): /api/mac/* → signed JWT, verified by the Worker
         ▼
 Worker  src/index.js   (run_worker_first: every request, pages too, passes it)
   ├─ auth.js      verify Cf-Access-Jwt-Assertion (RS256, JWKS cache, aud / iss / exp) + D1 users allowlist
-  ├─ devices.js   device cookie mz_device, visit log, new-device alert (send_email → admin)
+  ├─ devices.js   device cookie mz_device, visit log, new-device alert (kept on /admin; email only if set up)
   ├─ access.js    request access (Turnstile, rate limits, uniform reply) + signed single-use Approve / Reject
   ├─ admin.js     /admin usage dashboard, requests, users, devices (admin only, POST + same-origin)
   ├─ library.js   items, tags, plays, ink, settings, backup export, feedback, failures (D1)
@@ -77,11 +77,19 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
   (nonce cleared in the same UPDATE), 7-day token; opening the link needs the admin's sign-in and only shows buttons;
   the change is a same-origin POST. Approve does not touch Cloudflare's API (no API token in the Worker): the page
   shows the one manual step (add the email to the Access policy) and a ready-to-copy invite.
-- **Mail**: every alert / request mail is also kept in D1 `email_log` and shown at `/admin/mail` (admin only), so it
-  all works before a domain with Email Routing exists (then nothing is sent; see SETUP.md).
-- **Devices**: random 128-bit id in `mz_device` (HttpOnly, Secure, SameSite=Lax, 400 days). New device for a user →
-  one email to the admin with who / where (city, country, IP) / device / time and a link to revoke it; at most 5
-  alerts per user and 20 overall per hour. A revoked device gets 403 on everything.
+- **Mail**: off by default (production runs on workers.dev, which has no Email Routing): every alert / request is kept
+  in D1 `email_log` and shown at `/admin/mail`; `GET /api/admin/badge` (admins) gives the app's header badge
+  `{requests, newDevices, total}` (pending requests + devices first seen since the admin last opened `/admin/devices`;
+  one read, no writes). Mail is sent only if an `EMAIL` binding + `MAIL_FROM` are added (SETUP "Email (optional)").
+- **Devices**: random 128-bit id in `mz_device` (HttpOnly, Secure, SameSite=Lax, 400 days), bound to the Access sign-in
+  session (`auth.js sessionOf`: a hash of the Access token's `sub` + `iat`). Rows are made only on a top-level page load;
+  API calls without a known cookie are served but write nothing; a page load without a cookie reuses the user's row with
+  the same UA + IP from the last 24 h. Every device / visit write counts in the user's daily write cap. New device → an
+  alert (on `/admin`, mailed only if email is set up) with who / where / device / time and a revoke link; at most 5
+  alerts per user and 20 overall per hour. **Revoke** refuses that cookie, that Access session (also without the
+  cookie; the HTML 403 clears the site's cookies, Access's too, so the browser must sign in with Google again) and the
+  same UA + IP for that user for 30 days. It is not a lockout of the person (a new Google sign-in from another browser /
+  network is a new device, with an alert): **full lockout = revoke the user + remove them from the Access policy**.
 - **Mac helper**: bearer token, only its SHA-256 is a secret (`MAC_HELPER_TOKEN_SHA256`, `MAC_BACKUP_TOKEN_SHA256`),
   constant-time compare, separate scopes, bad tokens rate limited per IP; inputs readable only while the job's lease is
   held; results limited to fixed names, sniffed types and sizes per job kind.
@@ -111,10 +119,11 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
   1 MB; 20 MB of JSON per user per day; JSON writes refused with 507 over 450 MB); `/signout` works before sign-in
   (a revoked device can still wipe itself) and revoked navigations get `Clear-Site-Data`; the device pages say a device
   revoke is one browser only, held-back alerts are noted in `/admin/mail`; `/api/mac/*` outside dev needs the Access
-  service-token header; job params are checked in the Worker (`cleanLink`: exact YouTube / Facebook hosts, no
+  service-token **JWT** (verified: RS256, `aud` = `MAC_ACCESS_AUD`, `common_name` = `MAC_SERVICE_TOKEN_ID`; a
+  client-sent `CF-Access-Client-Id` header is not a lock and is ignored); job params are checked in the Worker (`cleanLink`: exact YouTube / Facebook hosts, no
   userinfo / port / redirect endpoints; outputs, tags, key, voice, octave, ids); every job call and input download
   needs the claim's `X-Lease-Id`; `If-Match: *` never overwrites a score; `/api/tags/set` and `/api/items/version`
-  honour the 423 lock; `'wasm-unsafe-eval'` only on `/js/engine/*` and `/vendor/pyodide/*`; audio uploads are hashed.
+  honour the 423 lock; `'wasm-unsafe-eval'` only on `/js/engine/*` and `/vendor/pyodide/*`; uploads carry the app's SHA-256 (the Worker does not hash big files; R2 and the helper check it).
 - **Logs**: the Worker never logs bodies; errors log only their kind and the path shape (ids replaced). No lyric text.
 
 ## Endpoint table (every `/api` call in `web/js`, classified)
@@ -167,8 +176,10 @@ As in the Build plan contract, plus details the contract left open:
   old lyrics job answer `501 {macOnly: true}` (the helper has no lyrics runner path; the Mac's runner makes a new score
   version, not an in-place change), so nothing waits in the queue for a helper that never claims it.
 - Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version),
-  `page-<n>.<ext>` (omr: the sheet), `upload.<ext>` (audio upload; `params.upload`). Every input has its `sha256` (the Worker
-  hashes an audio upload when it arrives); the helper checks size + sha256 after the download.
+  `page-<n>.<ext>` (omr: the sheet), `upload.<ext>` (audio upload; `params.upload`). Every input has its `sha256` (for
+  uploads the one the app computed with WebCrypto and sent as `X-Content-Sha256` / `X-Files-Sha256`: format-checked,
+  given to R2 with the put, which refuses bytes that don't match; small sheet pages from an app that sends none are
+  hashed in the Worker, up to 2 MB); the helper checks size + sha256 after the download and fails the job on a mismatch.
   Transcribe links come as `params.url` (YouTube / Facebook only).
 - Heartbeat `{progress 0..1, message, stage?}` → 409 `{cancelled: true}` when the user cancelled, `{lost: true}` when
   the lease is gone.
@@ -237,4 +248,4 @@ npm run e2e:full            # the whole move on this Mac (below)
 - No image resizing (free plan): thumbs are the full page unless the exporter adds `thumbs/`.
 - iPadOS Safari reports a Mac user agent: the dashboard shows those iPads as "Mac" (the device id still tells them apart).
 - When the Access session expires, API calls fail like a network error (the app shows Offline); a reload signs in again.
-- SHA-256 of a large upload counts against the 10 ms CPU budget; typical phone pages (2–4 MB) are fine.
+- Uploads are hashed by the app, not the Worker (10 ms CPU); `web/js/views/add.js` still has to send `X-Files-Sha256` (`web/js/sha256.js filesShaHeaders`) for sheet pages over 2 MB, which are refused (428) until then.

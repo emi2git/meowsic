@@ -3,7 +3,7 @@
 <!-- Meowsic Mac job helper (TEMPLATE: install only at the Cloudflare cutover, see mac/SETUP.md).
      Polls the Worker for AI jobs, outbound only. Runs the live checkout's copy (~/git/apps/meowsic, after the
      cloudflare-mac branch is merged there); never reads ~/Documents. Restarted by launchd if it exits.
-     Install: cp mac/launchd/com.emi.meowsic-mac-helper.plist ~/Library/LaunchAgents/ &&
+     Install (__HOME__ = your home folder): sed "s|__HOME__|$HOME|g" mac/launchd/com.emi.meowsic-mac-helper.plist > ~/Library/LaunchAgents/com.emi.meowsic-mac-helper.plist &&
               launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.emi.meowsic-mac-helper.plist
      Remove:  launchctl bootout gui/$(id -u)/com.emi.meowsic-mac-helper
      Pause:   touch ~/Library/Application\ Support/Meowsic/mac-helper.paused -->
@@ -12,9 +12,9 @@
   <key>Label</key><string>com.emi.meowsic-mac-helper</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/<you>/git/apps/meowsic/server/.venv/bin/python</string>
+    <string>__HOME__/git/apps/meowsic/server/.venv/bin/python</string>
     <string>-I</string>
-    <string>/Users/<you>/git/apps/meowsic/mac/helper.py</string>
+    <string>__HOME__/git/apps/meowsic/mac/helper.py</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -22,13 +22,13 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>HF_HUB_CACHE</key><string>/Users/<you>/ai/models/huggingface</string>
-    <key>TORCH_HOME</key><string>/Users/<you>/ai/models/torch</string>
+    <key>HF_HUB_CACHE</key><string>__HOME__/ai/models/huggingface</string>
+    <key>TORCH_HOME</key><string>__HOME__/ai/models/torch</string>
     <key>MEOWSIC_LOG_NO_STDERR</key><string>1</string>
   </dict>
-  <key>WorkingDirectory</key><string>/Users/<you></string>
-  <key>StandardOutPath</key><string>/Users/<you>/Library/Logs/Meowsic/helper.launchd.log</string>
-  <key>StandardErrorPath</key><string>/Users/<you>/Library/Logs/Meowsic/helper.launchd.log</string>
+  <key>WorkingDirectory</key><string>__HOME__</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/Meowsic/helper.launchd.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/Meowsic/helper.launchd.log</string>
   <key>ProcessType</key><string>Standard</string>
 </dict>
 </plist>

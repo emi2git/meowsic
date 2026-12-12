@@ -1,7 +1,8 @@
 // Shared by the e2e scripts (run.mjs, full.mjs): free port, the dev sign-in key + JWT (like Access), synthetic
 // PNG pages and MusicXML (no real music), a tiny check() counter, and the wrangler / process helpers.
 import { spawn, execFileSync } from 'node:child_process';
-import { generateKeyPairSync, createSign } from 'node:crypto';
+import { generateKeyPairSync, createSign, randomBytes } from 'node:crypto';
+const approvalSecret = randomBytes(32).toString('hex'); // per run: never a fixed value in the repo
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
@@ -70,7 +71,7 @@ export async function stopGroup(proc) {
 }
 
 /** The --env-file (.dev.vars) of a test Worker: the test key's public half, the owner / admin (example.com), extras. */
-export const devVars = (extra = {}) => Object.entries({ DEV_JWKS: jwks, OWNER_EMAIL: ADMIN, ADMIN_EMAIL: ADMIN, ...extra }).map(([k, v]) => `${k}='${v}'`).join('\n') + '\n';
+export const devVars = (extra = {}) => Object.entries({ DEV_JWKS: jwks, OWNER_EMAIL: ADMIN, ADMIN_EMAIL: ADMIN, APPROVAL_SECRET: approvalSecret, ...extra }).map(([k, v]) => `${k}='${v}'`).join('\n') + '\n';
 
 /** Migrations + the owner's admin row (in production a SETUP step with the user's own email). */
 export function freshD1(persist) {

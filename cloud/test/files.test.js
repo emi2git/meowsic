@@ -1,7 +1,8 @@
 import { env } from 'cloudflare:test';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { call, png } from './helpers.js';
 
+const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');
 const j = async (r) => { const t = await r.text(); try { return JSON.parse(t); } catch { return t; } };
 function form(files, fields = {}) {
   const fd = new FormData();
@@ -66,20 +67,62 @@ describe('sheet upload and item files', () => {
     expect(r.headers.get('content-disposition')).toBe('attachment');
   });
 
-  it('an audio upload makes a queued transcribe job; non-audio is refused', async () => {
+  it('an audio upload makes a queued transcribe job with the client\'s SHA-256; non-audio is refused', async () => {
     const fd = new FormData();
     const m4a = new Uint8Array(64); m4a.set(new TextEncoder().encode('\0\0\0 ftypM4A '));
     fd.append('file', new File([m4a], 'tune.m4a'));
     fd.append('title', 'Tune'); fd.append('outputs', '["original","easy"]');
-    const r = await call('/api/jobs/upload', { body: fd });
+    const sha = await hex(m4a);
+    const r = await call('/api/jobs/upload', { body: fd, headers: { 'X-Content-Sha256': sha } });
     expect(r.status).toBe(201);
     const job = await j(r);
     expect(job).toMatchObject({ kind: 'transcribe', status: 'queued', title: 'Tune', outputs: ['original', 'easy'] });
-    // F12: the input carries the upload's real SHA-256 (the Mac helper refuses inputs without one)
-    const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', m4a))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    expect((await env.DB.prepare('SELECT sha256 FROM job_input WHERE job_id=?').bind(job.id).first()).sha256).toBe(hex);
+    // F12: the input carries the upload's SHA-256 (the Mac helper refuses inputs without one and checks it)
+    expect((await env.DB.prepare('SELECT sha256 FROM job_input WHERE job_id=?').bind(job.id).first()).sha256).toBe(sha);
     const bad = new FormData();
     bad.append('file', new File(['<html></html>'], 'x.html'));
-    expect((await call('/api/jobs/upload', { body: bad })).status).toBe(415);
+    expect((await call('/api/jobs/upload', { body: bad, headers: { 'X-Content-Sha256': sha } })).status).toBe(415);
+  });
+
+  it('big uploads are not hashed in the Worker: the client sends the SHA-256 (format-checked; R2 refuses a wrong one)', async () => {
+    const big = new Uint8Array(6 * 1024 * 1024); big.set(new TextEncoder().encode('\0\0\0 ftypM4A ')); big[big.length - 1] = 7;
+    const sha = await hex(big);
+    const up = (h) => { const fd = new FormData(); fd.append('file', new File([big], 'big.m4a')); fd.append('title', 'Big'); return call('/api/jobs/upload', { body: fd, headers: h }); };
+    const spy = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const r = await up({ 'X-Content-Sha256': sha });
+      expect(r.status).toBe(201);
+      const sizes = spy.mock.calls.map(([, d]) => d?.byteLength ?? 0);
+      expect(sizes.length).toBeGreaterThan(0); // the spy sees the Worker's own digests (same isolate)
+      expect(Math.max(0, ...sizes)).toBeLessThan(64 * 1024); // only tiny digests (the sign-in session), never the upload
+      const job = await j(r);
+      expect((await env.DB.prepare('SELECT sha256, size FROM job_input WHERE job_id=?').bind(job.id).first())).toEqual({ sha256: sha, size: big.length });
+      // sheets: pages with X-Files-Sha256 are not hashed either
+      spy.mockClear();
+      const page = new Uint8Array(3 * 1024 * 1024); page.set(png(77)); page[page.length - 1] = 9;
+      const s = await call('/api/sheets', { body: form([['big.png', page, 'image/png']], { title: 'Big page' }), headers: { 'X-Files-Sha256': await hex(page) } });
+      spy.mockClear(); // (the hex() above ran in the test)
+      expect(s.status).toBe(201);
+    } finally { spy.mockRestore(); }
+    const spy2 = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const page = new Uint8Array(3 * 1024 * 1024); page.set(png(78)); page[page.length - 1] = 10;
+      const h = await hex(page); spy2.mockClear();
+      expect((await call('/api/sheets', { body: form([['big2.png', page, 'image/png']], { title: 'Big page 2' }), headers: { 'X-Files-Sha256': h } })).status).toBe(201);
+      expect(Math.max(0, ...spy2.mock.calls.map(([, d]) => d?.byteLength ?? 0))).toBeLessThan(64 * 1024);
+      // a big page without the header: refused (428), not hashed here
+      spy2.mockClear();
+      const page3 = new Uint8Array(3 * 1024 * 1024); page3.set(png(79));
+      expect((await call('/api/sheets', { body: form([['big3.png', page3, 'image/png']], { title: 'Big page 3' }) })).status).toBe(428);
+      expect(Math.max(0, ...spy2.mock.calls.map(([, d]) => d?.byteLength ?? 0))).toBeLessThan(64 * 1024);
+    } finally { spy2.mockRestore(); }
+    // missing / malformed / wrong
+    expect((await up({})).status).toBe(428);
+    expect((await up({ 'X-Content-Sha256': 'xyz' })).status).toBe(400);
+    expect((await up({ 'X-Content-Sha256': sha.slice(0, 63) })).status).toBe(400);
+    const wrong = await up({ 'X-Content-Sha256': sha.replace(/^./, sha[0] === 'a' ? 'b' : 'a') });
+    expect(wrong.status).toBe(400); // R2 checked the bytes against it
+    expect((await j(wrong)).detail).toMatch(/does not match its SHA-256/);
+    expect((await call('/api/sheets', { body: form([['a.png', png(81), 'image/png'], ['b.png', png(82), 'image/png']]), headers: { 'X-Files-Sha256': await hex(png(81)) } })).status).toBe(400); // one per file
   });
 });

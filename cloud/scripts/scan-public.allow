@@ -1,7 +1,10 @@
 # Reviewed exceptions for scan-public.mjs: <path or glob>	<regex the line must match>. Keep this list short.
+# the GitHub account in the repo's own public URL (it is the repo's address; it can't be hidden): CLAUDE.md, README.md
 CLAUDE.md	pushed to the [a-z0-9]{7} GitHub repo `meowsic`
 README.md	github\.com/[a-z0-9]{7}/meowsic/tree/v1
+# a model revision hash, not a secret
 models.json	"revision": "sha256 [0-9a-f]{64}"
+# third-party vendored code
 web/vendor/pyodide/*	.
-tests/e2e/*.mjs	/private/tmp/claude-501/-Users-emi2mac/[0-9a-f-]{36}/scratchpad/
+# a refused-link test case (userinfo in a URL), not an address
 mac/tests/test_helper.py	https://user:pw@youtube\.com/x

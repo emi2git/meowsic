@@ -6,7 +6,7 @@ import './live-guard.mjs'; // refuses the live app / library
 import puppeteer from 'puppeteer-core';
 import fs from 'fs';
 const BASE = process.env.BASE || 'http://localhost:5190/';
-const CLIP = process.env.CLIP || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/clip.wav';
+const CLIP = process.env.CLIP || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/clip.wav';
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0; const check = (n, c, x = '') => { c ? pass++ : fail++; console.log(c ? '  ok  ' : '  FAIL', n, c ? '' : x); };
@@ -122,7 +122,7 @@ for (const [name, vp] of [['iPad Pro 13', IPAD], ['iPhone Air', PHONE]]) {
     btn: Math.min(...[...document.querySelectorAll('#ac [data-act]')].map((x) => x.getBoundingClientRect().height)) }));
   check('no sideways scroll', lay.sw <= lay.w + 1, JSON.stringify(lay));
   check('Undo buttons ≥ 36 px tall', !isFinite(lay.btn) || lay.btn >= 36, JSON.stringify(lay));
-  await page.screenshot({ path: `/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/ac0c/activities-${vp === PHONE ? 'phone' : 'ipad'}.png` });
+  await page.screenshot({ path: `${process.env.SCRATCH || '/tmp/meowsic-e2e'}/ac0c/activities-${vp === PHONE ? 'phone' : 'ipad'}.png` });
   await page.close();
 }
 

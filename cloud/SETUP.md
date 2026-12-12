@@ -4,22 +4,24 @@ Everything here needs your own Cloudflare / Google login, so Claude does none of
 All commands run in `~/git/apps/meowsic-cf/cloud` (or wherever branch `cloudflare` is checked out).
 Nothing is live until step 13. The Mac server and Tailscale keep running until you decide to switch them off.
 
-You need: the Cloudflare account `<your Gmail>` (2-step verification on), and **a domain on Cloudflare**
-(Email Routing and the Access login need one; any cheap domain from Cloudflare Registrar works). Below,
-`meowsic.example.com` = the host name you pick for the app, `example.com` = that domain.
+You need: the Cloudflare account `<your Gmail>` (2-step verification on). **No domain**: production runs on
+workers.dev, at **`https://meowsic.<account-subdomain>.workers.dev`** (Worker name `meowsic`; `<account-subdomain>` =
+your account's workers.dev subdomain: Workers & Pages → Overview, right side). Below, `<host>` = that host name.
+Never write the real subdomain or the Zero Trust team name into a tracked file (the repo is public): they stay in your
+local `wrangler.toml` (see the box in step 2) and in the git-ignored `cloud/scripts/scan-public.private`, so the scanner
+catches them.
 
-**No domain yet?** It still works, without email: every alert and access request is kept in D1 and shown at
-`/admin/mail` (Approve / Reject links included). Then in `wrangler.toml` (top part) delete the `[[send_email]]` block
-and the `routes = [...]` lines, set `MAIL_FROM = ""` and `workers_dev = true`, and use `https://meowsic.<your-subdomain>.workers.dev` as the
-host everywhere below (for Access: Workers → meowsic → Settings → Domains & Routes → workers.dev → enable
-**Cloudflare Access**, then edit that Access application's policy as in step 5). Skip step 8. Add a domain later for
-email alerts. (`send_email` can only send from a domain whose Email Routing is on in your account; pages.dev /
-workers.dev can't.)
-
-**The host name is not chosen yet**: it is only config (`REPLACE_HOSTNAME` in `routes` and `PUBLIC_ORIGIN`); the
-Worker refuses to run (503) while any `REPLACE_` value is left, and in production answers only that host. Note that
-`*.workers.dev` / `*.pages.dev` names are **permanent and public** (anyone can see the name; it cannot be renamed
-later), so pick one that does not say whose library it is; Access still keeps everyone else out.
+- `wrangler.toml` (top part) already says `workers_dev = true` and `preview_urls = false` (no per-version preview
+  hostnames, which would be other names Access does not cover); `PUBLIC_ORIGIN = "https://meowsic.REPLACE_ACCOUNT_SUBDOMAIN.workers.dev"`:
+  put your subdomain in. The Worker refuses to run (503) while any `REPLACE_` value is left, and in production answers
+  only `PUBLIC_ORIGIN`'s host.
+- **No email.** Access requests and new-device alerts are kept in D1 and shown on `/admin` (Requests, Devices, Mail);
+  the app shows the admin a badge with the count (`GET /api/admin/badge`). Nothing is mailed (see "Email (optional)"
+  at the end if you ever add a domain).
+- **No WAF rate limiting**: Cloudflare's WAF rules need a zone (a domain), workers.dev has none. The Worker's own D1
+  rate limits are the protection (request access: Turnstile + per-IP / per-email limits; per-user daily write and
+  upload caps; alert limits).
+- `*.workers.dev` names are **permanent and public** (anyone can see the name); Access keeps everyone else out.
 
 ## 1. Tools and login
 ```sh
@@ -51,7 +53,7 @@ npx wrangler whoami         # note the Account ID
    ```
    The Worker refuses every request (503 "Not set up yet") until `OWNER_EMAIL` and `ADMIN_EMAIL` are set.
 
-> **The repo is public.** Your edits to `wrangler.toml` (database id, team domain, AUD tag, account id, host) stay on
+> **The repo is public.** Your edits to `wrangler.toml` (database id, team domain, AUD tags, account id, subdomain) stay on
 > this Mac: never commit them (`git update-index --skip-worktree cloud/wrangler.toml` keeps git from showing them).
 > Emails, tokens and keys go only into `wrangler secret put`. `node cloud/scripts/scan-public.mjs` (also run by
 > `npm test`) fails on any of them in a tracked file: run it before every push.
@@ -109,9 +111,9 @@ start on another day (UNCERTAIN): the caps' margin covers that.
    (2 GB / 100 k / 1 M), never more, so the two together stay at 9 GB / 500 k / 5 M.
 
 ## 3. Zero Trust team
-1. Dashboard → **Zero Trust** → pick a team name, e.g. `<team>` → plan **Free**.
-   Your team domain is `<team>.cloudflareaccess.com`.
-2. In `wrangler.toml`: `ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"`.
+1. Dashboard → **Zero Trust** → pick a team name → plan **Free**. Your team domain is `<team>.cloudflareaccess.com`
+   (below, `<team>` = that name; add the name to `cloud/scripts/scan-public.private`, never to a tracked file).
+2. In `wrangler.toml`: `ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"` (your real name, local only).
 
 ## 4. Google as the login method
 1. https://console.cloud.google.com → create a project "Meowsic login" → **APIs & Services → OAuth consent screen**:
@@ -124,23 +126,32 @@ start on another day (UNCERTAIN): the caps' margin covers that.
 3. Zero Trust → **Settings → Authentication → Login methods → Add new → Google** → paste both → Save → **Test** (log in once).
 
 ## 5. Access applications (who may open what)
-Zero Trust → **Access → Applications → Add an application → Self-hosted**. Make these four (the more specific path wins):
+Zero Trust → **Access → Applications → Add an application → Self-hosted**, domain = the workers.dev host
+`meowsic.<account-subdomain>.workers.dev` (or: Workers & Pages → meowsic → Settings → Domains & Routes → workers.dev →
+**Enable Cloudflare Access**, then edit that application). Make these four (the more specific path wins):
 
 | Name | Domain / path | Policy |
 |---|---|---|
-| Meowsic | `meowsic.example.com` (no path) | Name "Family", Action **Allow**, Include → **Emails**: `<your Gmail>` (+ each family member) |
-| Meowsic request page | `meowsic.example.com` / `request-access` | Action **Bypass**, Include → Everyone |
-| Meowsic request API | `meowsic.example.com` / `api/request-access` | Action **Bypass**, Include → Everyone |
-| Meowsic Mac helper | `meowsic.example.com` / `api/mac` | Action **Service Auth**, Include → Service Token `meowsic-mac` (step 6) |
+| Meowsic | `meowsic.<account-subdomain>.workers.dev` (no path) | Name "Family", Action **Allow**, Include → **Emails**: `<your Gmail>` (+ each family member) |
+| Meowsic request page | `meowsic.<account-subdomain>.workers.dev` / `request-access` | Action **Bypass**, Include → Everyone |
+| Meowsic request API | `meowsic.<account-subdomain>.workers.dev` / `api/request-access` | Action **Bypass**, Include → Everyone |
+| Meowsic Mac helper | `meowsic.<account-subdomain>.workers.dev` / `api/mac` | Action **Service Auth**, Include → Service Token `meowsic-mac` (step 6) |
 
 For "Meowsic": Login methods → only **Google**, turn on **Instant Auth**; Session duration 1 week.
 Then open the "Meowsic" app → **Overview** → copy the **Application Audience (AUD) Tag** →
-`wrangler.toml`: `ACCESS_AUD = "<that tag>"`.
+`wrangler.toml`: `ACCESS_AUD = "<that tag>"`. Open "Meowsic Mac helper" → Overview → its AUD tag →
+`wrangler.toml`: `MAC_ACCESS_AUD = "<that tag>"` (the Worker checks the helper's Access JWT against it).
+Preview URLs are off (`preview_urls = false`); if you ever turn them on, Access must cover `*-meowsic.<account-subdomain>.workers.dev` too.
 
 ## 6. The Mac helper's keys (service token + bearer tokens)
 1. Zero Trust → **Access → Service credentials → Service Tokens → Create**: name `meowsic-mac`, duration non-expiring
    (or 1 year) → copy **Client ID** and **Client Secret** into the Mac Keychain as the helper's setup says
-   (branch `cloudflare-mac`), then attach the token to the "Meowsic Mac helper" policy (step 5).
+   (mac/SETUP.md), then attach the token to the "Meowsic Mac helper" policy (step 5). Give the Worker the Client ID
+   (not the secret): Access puts it in the JWT it signs for the helper (`common_name`), and the Worker accepts
+   `/api/mac/*` only with that JWT (a `CF-Access-Client-Id` header alone proves nothing):
+   ```sh
+   npx wrangler secret put MAC_SERVICE_TOKEN_ID      # paste the Client ID (ends in .access)
+   ```
 2. Two bearer tokens (jobs + backup). Each command makes a token, keeps it only in the Keychain and gives Cloudflare
    only its SHA-256 (the Keychain names `mac/helper.py` reads: service `meowsic-mac-helper` / `meowsic-mac-backup`, account
    `token`; the service token as `meowsic-cf-access` / `client-id` and `client-secret`, see mac/SETUP.md):
@@ -151,15 +162,13 @@ Then open the "Meowsic" app → **Overview** → copy the **Application Audience
    (The first `secret put` may ask to create the Worker: answer yes.)
 
 ## 7. Turnstile (the "are you a person" check on Request access)
-Dashboard → **Turnstile → Add widget**: name "Meowsic", hostname `meowsic.example.com`, mode **Managed** → Create.
+Dashboard → **Turnstile → Add widget**: name "Meowsic", hostname `meowsic.<account-subdomain>.workers.dev`, mode **Managed** → Create.
 - Site key → `wrangler.toml`: `TURNSTILE_SITE_KEY = "<site key>"`
 - Secret key → `npx wrangler secret put TURNSTILE_SECRET` (paste it)
 
-## 8. Email to you (alerts and access requests)
-1. Dashboard → `example.com` → **Email → Email Routing → Get started / Enable** → let it add its DNS records (MX + TXT).
-2. **Destination addresses → Add** `<your Gmail>` → open the verification mail in Gmail → Verify.
-3. `wrangler.toml`: `MAIL_FROM = "meowsic@example.com"` (any name at that domain; nothing else to create).
-   The Worker only ever mails `ADMIN_EMAIL` (step 2.5), and Email Routing delivers only to verified addresses.
+## 8. Alerts: on /admin (no email)
+Nothing to do. New-device alerts and access requests appear at `https://<host>/admin` (Requests, Devices, Mail), and
+the app shows you a badge with how many wait. See "Email (optional)" at the end for mail.
 
 ## 9. The signing secret for Approve / Reject links
 ```sh
@@ -167,37 +176,36 @@ openssl rand -base64 48 | tr -d '\n' | npx wrangler secret put APPROVAL_SECRET
 ```
 
 ## 10. The rest of wrangler.toml (top part)
-- `REPLACE_HOSTNAME` (twice: `routes` and `PUBLIC_ORIGIN = "https://meowsic.example.com"`)
+- `REPLACE_ACCOUNT_SUBDOMAIN` in `PUBLIC_ORIGIN` (your workers.dev subdomain)
 - `CF_ACCOUNT_ID` = the Account ID from step 1 (used only for the "open the Access policy" link on the approval page)
+- `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `MAC_ACCESS_AUD` (steps 3 and 5), `TURNSTILE_SITE_KEY` (step 7)
 - Leave `[env.dev]` as it is.
 
-Check: `grep REPLACE wrangler.toml` prints nothing; `npx wrangler secret list` shows TURNSTILE_SECRET, APPROVAL_SECRET,
-MAC_HELPER_TOKEN_SHA256, MAC_BACKUP_TOKEN_SHA256.
+Check: `grep REPLACE wrangler.toml` prints nothing; `npx wrangler secret list` shows OWNER_EMAIL, ADMIN_EMAIL,
+TURNSTILE_SECRET, APPROVAL_SECRET, MAC_HELPER_TOKEN_SHA256, MAC_BACKUP_TOKEN_SHA256, MAC_SERVICE_TOKEN_ID.
 
 ## 11. Hardening switches (free; do them all)
-- **Security → WAF → Rate limiting rules → Create** (the free plan has one rule): if URI Path equals
-  `/api/request-access`, **5 requests per 1 minute per IP → Block 10 minutes**. The open page is the one thing a
-  stranger can reach; this keeps a flood away from the Worker and D1.
-- **Rules → Settings → Normalize incoming URLs**: on, and **Normalize URLs to origin**: on (paths like
-  `/request-access/.%2e/api/…` are cleaned before Access matches its paths; the Worker also refuses them).
+- No WAF rate limiting and no zone URL normalisation on workers.dev (both need a domain): the Worker refuses encoded
+  path tricks (`%2f`, `/.%2e/`, …) itself, and its D1 rate limits guard `/api/request-access`.
 - **Zero Trust → Settings → Authentication**: the Access applications have **Binding cookie** on (the Access cookie
-  can't be copied to another browser). A device revoke in `/admin/devices` only signs out one browser; to lock a
-  person out, revoke the user in `/admin/users` and remove the email from the Access policy.
+  can't be copied to another browser). A device revoke in `/admin/devices` ends that browser's sign-in (its cookie and
+  its Access session; the same browser + IP stays out 30 days), but the person can sign in with Google again elsewhere
+  (a new-device alert). **Full lockout = revoke the user in `/admin/users` and remove the email from the Access policy.**
 - **Notifications** (Dashboard → Notifications → Add): **Usage-based billing / Workers usage** and **D1 usage** alerts
   to your Gmail, so a spike in requests, D1 rows written or storage is seen before the free limits stop the app. The R2
   and billing notifications are in "Never pay" (above): do those too.
-- **SSL/TLS → Edge Certificates**: Always Use HTTPS on, minimum TLS 1.2.
+- HTTPS: workers.dev is HTTPS only (TLS settings are per zone; nothing to set without a domain).
 
 ## 12. Test before data goes in
 ```sh
 npm test && npm run e2e         # local, synthetic data
 npx wrangler deploy             # the top-level (production) config only — never --env dev
 ```
-1. Open `https://meowsic.example.com/` → Google login → the app opens with an empty library ("Connected").
-2. An email "new device for `<your Gmail>`" arrives. Open `https://meowsic.example.com/admin`: you and the device.
-3. In a private window (not logged in): `https://meowsic.example.com/request-access` → send a request with a second
-   Gmail of yours → the request email arrives → Approve → follow the page's one step (add the email to the "Family"
-   policy) → that Gmail can now log in.
+1. Open `https://<host>/` → Google login → the app opens with an empty library ("Connected").
+2. Open `https://<host>/admin` → Devices: you and your new device (no email: the alert is under Mail).
+3. In a private window (not logged in): `https://<host>/request-access` → send a request with a second Gmail of yours →
+   it shows on `/admin` → Requests (the app's badge counts it) → Approve → follow the page's one step (add the email to
+   the "Family" policy) → that Gmail can now log in.
 4. Admin → Users → Revoke it → it is refused at once. Remove it from the Access policy too.
 
 ## 13. Go-live (only when you say so)
@@ -208,7 +216,7 @@ npx wrangler deploy             # the top-level (production) config only — nev
    only): `items/` 3.2 GB (3.46 × 10⁹ bytes; ~7,100 files, `.history` copies left out), the DB 5 MB (goes to D1, not R2):
    it fits in 7 GB with ~3.5 GB to spare (~7,100 Class A ops).
 2. Start the Mac helper (same branch); transcriptions, OMR and Make it sing then run on the Mac again.
-3. Use the app at `https://meowsic.example.com` on iPhone / iPad / Mac (Add to Home Screen again: it is a new origin,
+3. Use the app at `https://<host>` on iPhone / iPad / Mac (Add to Home Screen again: it is a new origin,
    settings per device start fresh).
 4. After some days of use: switch off the old server and Tailscale (CLAUDE.md "Remote access").
 
@@ -218,3 +226,9 @@ npx wrangler deploy             # the top-level (production) config only — nev
 - Nightly copy of D1 + R2 to the Synology: the Mac helper's backup job (backup token).
 - Lock everyone out at once: Zero Trust → Access → Applications → Meowsic → remove the policy's emails (or delete the app
   and the route); or `npx wrangler delete` the Worker.
+
+## Email (optional, off)
+Mail needs a domain on Cloudflare with Email Routing (workers.dev can't send). If you add one later: Email Routing →
+verify `<your Gmail>` as a destination; in `wrangler.toml` add `[[send_email]]` with `name = "EMAIL"` and set
+`MAIL_FROM = "meowsic@<that domain>"`. The Worker then also mails each alert / request to `ADMIN_EMAIL`; `/admin` keeps
+showing everything either way.
