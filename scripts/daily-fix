@@ -15,6 +15,8 @@
 # ~/Documents/Meowsic/daily-fix links there). Never reads ~/Documents (launchd can't): the live API only.
 # Branch: daily-fix-<stamp> (not daily-fix/<stamp>: a branch "daily-fix" made every run fail from 2026-11-30).
 # Self-contained on purpose: launchd runs the origin/v2 copy (git show), so it works before the first deploy.
+# Auth: a long-lived token (`claude setup-token`) in the login Keychain (account $USER, service claude-code-oauth-token),
+# exported as CLAUDE_CODE_OAUTH_TOKEN for the claude process only. Never printed or logged. Unreadable = FAIL, exit 1.
 emulate -L zsh
 setopt pipe_fail no_unset
 zmodload zsh/datetime
@@ -80,6 +82,14 @@ tcc_probe() {
     && r+='/usr/bin/curl --cacert Documents:read' || r+="/usr/bin/curl --cacert Documents:DENIED-or-failed($?)"
   print -r -- "$r"
 }
+# the Claude token from the login Keychain into $tok (not exported, never logged); 1 = not readable
+KC_SERVICE=${MEOWSIC_CLAUDE_TOKEN_SERVICE:-claude-code-oauth-token}
+tok=''
+read_token() {
+  tok=$(/usr/bin/security find-generic-password -a "${USER:-$(id -un)}" -s "$KC_SERVICE" -w 2>/dev/null) || tok=''
+  [[ -n $tok ]]
+}
+TOKEN_FAIL="FAIL: cannot read the Claude token from the login Keychain (account ${USER:-$(id -un)}, service $KC_SERVICE; make it with claude setup-token)"
 [[ -e $STATE/daily-fix.dry-run ]] && (( ! dry )) && { dry=1; log "dry-run switch on ($STATE/daily-fix.dry-run): this run is a dry run"; }
 
 # --- lock (mkdir is atomic; a lock whose pid is gone is stale) ---
@@ -101,6 +111,8 @@ log "start (dry=$dry) report $REPORT"
 # --- checks ---
 [[ -x $CLAUDE ]] || { log "FAIL: no claude at $CLAUDE"; notify "Failed" "claude not found"; exit 1; }
 [[ -d $REPO/.git ]] || { log "FAIL: no repo at $REPO"; notify "Failed" "repo not found"; exit 1; }
+read_token || { log "$TOKEN_FAIL"; notify "Failed" "Claude token not in the Keychain"; exit 1; }
+log "claude token: read from the Keychain"
 hl=$(live_health) && health=${hl#up } || health=''
 log "live server: $hl"
 (( dry )) && log "~/Documents from here: $(tcc_probe)"
@@ -156,8 +168,8 @@ log "worktree $WT at $(git -C $WT rev-parse --short HEAD); claude starts (timeou
 
 body=$OUT/.run-$stamp.out
 start=$EPOCHSECONDS
-(cd $WT && exec $CLAUDE -p "$prompt" $FLAGS) >$body 2>>$LOG </dev/null &
-cpid=$!
+(cd $WT && export CLAUDE_CODE_OAUTH_TOKEN=$tok && exec $CLAUDE -p "$prompt" $FLAGS) >$body 2>>$LOG </dev/null &
+cpid=$!; unset tok
 timed_out=0
 while kill -0 $cpid 2>/dev/null; do
   if (( EPOCHSECONDS - start > TIMEOUT )); then
