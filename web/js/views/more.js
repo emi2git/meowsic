@@ -42,7 +42,7 @@ export function statsView(main) {
     const ranked = [...per.entries()].map(([id, e]) => ({ it: store.get(id), ...e })).filter((x) => x.it && !x.it.deleted);
     const most = [...ranked].sort((a, b) => b.t - a.t).slice(0, 8);
     const recent = [...ranked].sort((a, b) => b.last - a.last).slice(0, 8);
-    const row = (x, right) => `<li class="row" onclick="location.hash='#/item/${x.it.id}'"><div class="row-main"><div class="row-title">${esc(x.it.title)}</div><div class="row-sub">${badge(x.it)}</div></div><div class="row-when">${right}</div></li>`;
+    const row = (x, right) => `<li class="row" data-item="${esc(x.it.id)}"><div class="row-main"><div class="row-title">${esc(x.it.title)}</div><div class="row-sub">${badge(x.it)}</div></div><div class="row-when">${right}</div></li>`;
     const unit = step === DAY ? 'day' : step >= 30 * DAY ? 'month' : 'week';
 
     main.innerHTML = `<header class="top"><h1>Stats</h1><span class="grow"></span>
@@ -69,6 +69,7 @@ export function statsView(main) {
         </div>
         <p class="muted small">A session counts when a piece stays open for at least 10 seconds.</p>
       </div>`;
+    main.querySelectorAll('li.row[data-item]').forEach((li) => { li.onclick = () => { location.hash = `#/item/${li.dataset.item}`; }; }); // no inline handlers (CSP)
     $('#fun-more', main).onclick = () => ($('#fun-list', main).innerHTML = funFacts(plays, ranked, total).map((f) => `<li>${f}</li>`).join(''));
     $('#st-period', main).onchange = (e) => { period = +e.target.value; try { localStorage.setItem('meowsic-stats-period', period); } catch {} draw(); };
     const tip = $('#tip', main), bars = main.querySelector('.bars');

@@ -16,7 +16,8 @@
 //   GET /api/mac/backup/table/<name>?after=<rowid>&limit=500   → {rows, next}
 //   GET /api/mac/backup/r2?cursor=                  → {objects:[{key,size,etag,uploaded}], cursor, truncated}
 //   GET /api/mac/backup/r2/<key>                    → bytes
-// Optional header X-Lease-Id (from claim): when sent, it must match the job's current lease.
+// Header X-Lease-Id (the claim's `lease`) is required on every job call and input download: it must be the job's
+// current lease (a stale or other holder gets 409 / 403).
 import { HttpError, json, now, readBytes, readJson, randomId, safeEqual, sha256Hex, clientIp, uid, MB } from './http.js';
 import { hit } from './rate.js';
 import { JOB_KINDS, jobJson, recordFailure } from './jobs.js';
@@ -78,8 +79,8 @@ async function heldJob(request, env, id) {
   const j = await env.DB.prepare('SELECT * FROM job WHERE id=?').bind(id).first();
   if (!j) throw new HttpError(404, 'No such job');
   if (j.status === 'cancelled') throw new HttpError(409, 'The job was cancelled', { cancelled: true });
-  const lease = request.headers.get('x-lease-id');
-  if (j.status !== 'running' || !(j.lease_until > now()) || (lease && lease !== j.lease_id)) throw new HttpError(409, 'This job is not held by you (lease expired or never claimed)', { lost: true });
+  const lease = request.headers.get('x-lease-id') || '';
+  if (j.status !== 'running' || !(j.lease_until > now()) || !lease || lease !== j.lease_id) throw new HttpError(409, 'This job is not held by you (send X-Lease-Id from the claim; lease expired or never claimed)', { lost: true });
   return j;
 }
 
@@ -100,7 +101,8 @@ export async function claim(request, env) {
 }
 
 export async function inputFile(request, env, key) {
-  const row = await env.DB.prepare(`SELECT ji.name FROM job_input ji JOIN job j ON j.id=ji.job_id WHERE ji.key=? AND j.status='running' AND j.lease_until>? LIMIT 1`).bind(key, now()).first();
+  const lease = request.headers.get('x-lease-id') || '';
+  const row = lease && await env.DB.prepare(`SELECT ji.name FROM job_input ji JOIN job j ON j.id=ji.job_id WHERE ji.key=? AND j.status='running' AND j.lease_until>? AND j.lease_id=? LIMIT 1`).bind(key, now(), lease).first();
   if (!row) throw new HttpError(403, 'Not an input of a job you hold');
   return serveKey(request, env, key, row.name);
 }

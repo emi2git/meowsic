@@ -90,7 +90,7 @@ function pageHtml(pg, full) {
 
 export function printView(main, { q }) {
   const src = sourceOf(q);
-  main.innerHTML = `<header class="top"><button class="icon-btn back" onclick="history.back()" aria-label="Back">‹ Back</button><h1>Print · ${esc(src.name)}</h1><span class="grow"></span>
+  main.innerHTML = `<header class="top"><button class="icon-btn back" id="pr-back" aria-label="Back">‹ Back</button><h1>Print · ${esc(src.name)}</h1><span class="grow"></span>
       <button class="primary" id="pr-go">${icon('print')}Print</button></header>
     <div class="toolbar">
       <label class="ctl check"><input type="checkbox" id="pr-facing" ${opts.facing ? 'checked' : ''}> Facing pages <small>(adds a blank only where it saves a page turn)</small></label>
@@ -114,6 +114,7 @@ export function printView(main, { q }) {
   const saveOpts = () => { try { localStorage.setItem('meowsic-print', JSON.stringify(opts)); } catch {} draw(); };
   $('#pr-facing', main).onchange = (e) => { opts.facing = e.target.checked; saveOpts(); };
   $('#pr-cover', main).onchange = (e) => { opts.cover = e.target.checked; saveOpts(); };
+  $('#pr-back', main).onclick = () => history.back();
   $('#pr-go', main).onclick = () => {
     if (!src.ids.length) return toast('Nothing to print.');
     window.print();

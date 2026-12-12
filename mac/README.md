@@ -15,7 +15,7 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
 | `tests/` | pytest with a fake Worker (`fake_cloud.py`, local HTTP on a free port) and stub engines (`stub_engines/`). |
 
 ## Tests
-- `mac/test` (≈ 1 min; 46 tests). The real thing against `wrangler dev`: `cd cloud && npm run e2e:full`. `mac/test -k backup` for some. Temp folders only, removed afterwards.
+- `mac/test` (≈ 1 min; 57 tests). The real thing against `wrangler dev`: `cd cloud && npm run e2e:full`. `mac/test -k backup` for some. Temp folders only, removed afterwards.
 - The real runners.py code runs with stub engines (fake `driver.py`, `omr.py`, `sing.py`; nothing downloaded); the
   `version` job runs real music21. The exporter is tested on a library made by the real server (`scripts/meowsic_dev`,
   temp data, synthetic songs). Local D1 restore and local R2 upload use wrangler 4 from the npx cache (or `$WRANGLER`):
@@ -34,13 +34,17 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
   bytes (JPEG / PNG; MusicXML without `<!ENTITY`), size + sha256 after download; argv lists only, never a shell; a
   timeout per kind (transcribe 90 min, omr 45, sing 60, version 20); cancel or lease loss stops the runner (30 s grace,
   then the whole process tree is killed); the temp folder is always deleted; results only under fixed names, ≤ 95 MB.
+- Never follows a redirect (`common.Client`: any 3xx is an error), so the bearer token and the Access client secret go
+  only to `baseUrl`. Every job call and input download sends the claim's `lease` as `X-Lease-Id`. Links: exact host
+  names (`linkHosts`), no redirect endpoints / encoded slashes / backslashes; yt-dlp runs with `--use-extractors
+  youtube,facebook` (`MEOWSIC_YTDLP_EXTRACTORS`, set only by the helper). A score with an outside DTD
+  (`<!DOCTYPE … SYSTEM/PUBLIC` other than MusicXML's own) or an entity is refused.
 - Logs: ids, kinds, sizes, counts, timings. No titles, no lyric text, no runner messages (those go to the job log in D1,
   as on the Mac today).
 
 ## Contract details M-MAC uses (beyond the build plan; M-CF please match or tell M-MAC)
 - Lyrics jobs: not taken by the helper; the Worker refuses them in the cloud (501 macOnly).
-- Audio uploads: the Worker sends `sha256: ''` for `upload.<ext>` (no hashing of up to 80 MB on the free plan); the
-  helper then checks the size only. Every other input must carry its sha256.
+- Every input carries its sha256 (audio uploads too: the Worker hashes them); an input without one is refused.
 - Claim answer `job`: `{id, kind, title, params, inputs: [{name, key, size, sha256}]}`; `id` matches `[A-Za-z0-9_-]{1,64}`.
   Kinds asked for: `transcribe`, `omr`, `sing`, `version` (settings `kinds`).
 - Inputs and params per kind:

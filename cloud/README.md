@@ -82,6 +82,18 @@ and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a 
   `sandbox` CSP, unknown types as attachments, no paths outside the item.
 - **Escaping**: every server-rendered page escapes all values (`html.js esc`); titles from Facebook / YouTube, emails and
   user agents never reach HTML unescaped.
+- **Security review 2026-12-12 (F1–F12, `test/secrev.test.js`)**: every `/api` write needs Origin = `PUBLIC_ORIGIN`
+  (or `Sec-Fetch-Site: same-origin`) and JSON (multipart only on `/api/sheets`, `/api/jobs/upload`; MusicXML only on
+  `…/musicxml`; text/plain only on `…/editsession/end` for sendBeacon) and a Content-Length; request access checks
+  Turnstile before any D1 write; device rows / visits are written at most once an hour per device, never on API GETs;
+  D1 quotas (`quota.js`: ink 512 KB / page, 4 MB / item, numeric pages; settings 16 KB each, 1 MB in all; draft ops
+  1 MB; 20 MB of JSON per user per day; JSON writes refused with 507 over 450 MB); `/signout` works before sign-in
+  (a revoked device can still wipe itself) and revoked navigations get `Clear-Site-Data`; the device pages say a device
+  revoke is one browser only, held-back alerts are noted in `/admin/mail`; `/api/mac/*` outside dev needs the Access
+  service-token header; job params are checked in the Worker (`cleanLink`: exact YouTube / Facebook hosts, no
+  userinfo / port / redirect endpoints; outputs, tags, key, voice, octave, ids); every job call and input download
+  needs the claim's `X-Lease-Id`; `If-Match: *` never overwrites a score; `/api/tags/set` and `/api/items/version`
+  honour the 423 lock; `'wasm-unsafe-eval'` only on `/js/engine/*` and `/vendor/pyodide/*`; audio uploads are hashed.
 - **Logs**: the Worker never logs bodies; errors log only their kind and the path shape (ids replaced). No lyric text.
 
 ## Endpoint table (every `/api` call in `web/js`, classified)
@@ -125,16 +137,17 @@ view's own error toast): `/api/photos/*` (Add sheet music from Photos), `/api/or
 ## Mac helper API (`/api/mac/*`)
 As in the Build plan contract, plus details the contract left open:
 - `POST /api/mac/jobs/claim {kinds}` → `{job: {id, kind, title, source, outputs, params, inputs, lease}, leaseSeconds: 300}`.
-  A job whose lease ran out is claimable again (max 3 attempts; the cron then marks it failed). `lease` is optional
-  proof for later calls: send `X-Lease-Id: <lease>` and a stale holder gets 409.
+  A job whose lease ran out is claimable again (max 3 attempts; the cron then marks it failed). Every later call about
+  the job (heartbeat, files, done, failed) and every input download must send `X-Lease-Id: <lease>`: a stale or other
+  holder gets 409 (403 for a download).
 - Params the helper reads (M-MAC `mac/README.md`): all kinds `outputs`; transcribe `url` | upload, `artist`, `tags`;
   omr `sheetTitle`, `artist`, `tags`; sing `voice`, `octave`, `bpm`, `scoreTitle`; version `sourceVersion`, `key`,
   `bpm`, `sourceUrl`, `artist`, `tags`. **Lyrics jobs are Mac only**: `POST /api/jobs {kind: 'lyrics'}` and a retry of an
   old lyrics job answer `501 {macOnly: true}` (the helper has no lyrics runner path; the Mac's runner makes a new score
   version, not an in-place change), so nothing waits in the queue for a helper that never claims it.
 - Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version),
-  `page-<n>.<ext>` (omr: the sheet), `upload.<ext>` (audio upload; `params.upload`; its `sha256` is `''`: the Worker does
-  not hash up to 80 MB on the free plan, the helper checks the size).
+  `page-<n>.<ext>` (omr: the sheet), `upload.<ext>` (audio upload; `params.upload`). Every input has its `sha256` (the Worker
+  hashes an audio upload when it arrives); the helper checks size + sha256 after the download.
   Transcribe links come as `params.url` (YouTube / Facebook only).
 - Heartbeat `{progress 0..1, message, stage?}` → 409 `{cancelled: true}` when the user cancelled, `{lost: true}` when
   the lease is gone.

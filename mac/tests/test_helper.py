@@ -39,11 +39,62 @@ def leftovers(env):
     ('https://music.youtube.com/watch?v=1', True), ('https://evil.com/youtube.com/x', False), ('https://youtube.com.evil.com/x', False),
     ('https://user:pw@youtube.com/x', False), ('https://youtube.com:8443/x', False), ('file:///etc/passwd', False),
     ('https://youtube.com/x y', False), ('-oProxyCommand=x', False), ('https://notyoutube.com/x', False), (None, False),
+    # security review F9: backslash / odd characters in the host, encoded slashes, open redirects, any-subdomain
+    ('https://evil.com\\.youtube.com/', False), ('https://evil.com;.youtube.com/', False), ('https://evil.com%2f.youtube.com/', False),
+    ('https://www.youtube.com/watch%2f..%2fx', False), ('https://www.youtube.com/redirect?q=https://evil.com', False),
+    ('https://l.facebook.com/l.php?u=https://evil.com', False), ('https://www.facebook.com/l.php?u=https://evil.com', False),
+    ('https://evil.youtube.com/watch?v=1', False), ('https://www.youtube.com./watch?v=1', True), ('https://WWW.YouTube.com/watch?v=1', True),
 ])
 def test_allowed_link(url, ok):
     if ok: assert helper.allowed_link(url, helper.DEFAULT_HOSTS).startswith('https://')
     else:
         with pytest.raises(helper.BadJob): helper.allowed_link(url, helper.DEFAULT_HOSTS)
+
+
+def test_outside_dtd_and_extractors(tmp_path):
+    ok = tmp_path / 'ok.musicxml'
+    ok.write_bytes(b'<?xml version="1.0"?><!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd"><score-partwise/>')
+    helper.sniff(ok, '.musicxml')
+    for bad in (b'<?xml version="1.0"?><!DOCTYPE score-partwise SYSTEM "file:///etc/passwd"><score-partwise/>',
+                b'<?xml version="1.0"?><!DOCTYPE score-partwise PUBLIC "x" "http://evil.example.com/a.dtd"><score-partwise/>',
+                b'<?xml version="1.0"?><!DOCTYPE x [<!entity a "b">]><score-partwise/>'):
+        f = tmp_path / 'bad.musicxml'; f.write_bytes(bad)
+        with pytest.raises(helper.BadJob): helper.sniff(f, '.musicxml')
+    import sys
+    sys.path.insert(0, str(MAC.parent / 'transcribe'))
+    from pipeline import stages
+    os.environ['MEOWSIC_YTDLP_EXTRACTORS'] = helper.YTDLP_EXTRACTORS
+    try: assert stages._ytdlp('https://youtu.be/x')[-2:] == ['--use-extractors', 'youtube,facebook']
+    finally: del os.environ['MEOWSIC_YTDLP_EXTRACTORS']
+    assert '--use-extractors' not in stages._ytdlp('https://youtu.be/x')  # the Mac app itself: unchanged
+
+
+def test_client_never_follows_redirects(tmp_path):
+    """F3: a 3xx (to another host, or to http) is an error; the token / Access secret never leave base_url."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from common import Client, HTTPError
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self): self.do_GET()
+        def do_GET(self):
+            seen.append((self.path, self.headers.get('Authorization'), self.headers.get('CF-Access-Client-Secret')))
+            if self.path.startswith('/api/'):
+                self.send_response(307); self.send_header('Location', f'http://127.0.0.1:{self.server.server_address[1]}/stolen'); self.end_headers()
+            else:
+                self.send_response(200); self.end_headers(); self.wfile.write(b'{}')
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        cl = Client(f'http://127.0.0.1:{srv.server_address[1]}', 't' * 40, 'id', 'secret')
+        for m in ('GET', 'POST'):
+            with pytest.raises(HTTPError) as e: cl.json(m, '/api/mac/jobs/claim', {'kinds': []} if m == 'POST' else None)
+            assert e.value.status == 307
+        assert all(p.startswith('/api/') for p, _, _ in seen)  # nothing reached /stolen
+    finally:
+        srv.shutdown(); srv.server_close()
 
 
 def test_params_and_inputs_rules():
@@ -86,15 +137,14 @@ def test_transcribe_audio_upload(fake, helper_env):
     assert j['result']['scores'][0]['sourceUrl'] == ''
 
 
-def test_transcribe_upload_without_sha256(fake, helper_env):
-    """The Worker does not hash an audio upload (sha256 ''): size only. Pages and scores still need their sha256."""
+def test_inputs_without_sha256_are_refused(fake, helper_env):
+    """Every input carries its sha256 (the Worker hashes audio uploads too): one without is refused, never run."""
     data = b'\x00\x00\x00\x18ftypM4A fake audio'
     fake.put_r2('jobs/x/in/upload.m4a', data)
     jid = fake.add_job('transcribe', {'outputs': ['original']}, inputs=[{'name': 'upload.m4a', 'key': 'jobs/x/in/upload.m4a', 'size': len(data), 'sha256': ''}])
     assert run_helper(helper_env).returncode == 0
-    assert fake.jobs[jid]['status'] == 'done', fake.jobs[jid]['error']
+    assert fake.jobs[jid]['status'] == 'failed' and 'sha256' in fake.jobs[jid]['error']
     with pytest.raises(helper.BadJob): helper.check_inputs('omr', [{'name': 'p.png', 'key': 'k/p.png', 'size': 9, 'sha256': ''}])
-    with pytest.raises(helper.BadJob): helper.check_inputs('sing', [{'name': 's.musicxml', 'key': 'k/s.musicxml', 'size': 9, 'sha256': ''}])
 
 
 def test_omr_pages(fake, helper_env):

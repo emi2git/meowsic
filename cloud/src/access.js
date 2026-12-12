@@ -94,8 +94,9 @@ export async function postRequestAccess(request, env) {
   const w = where(request);
   const { form, data } = await parseRequestBody(request);
   const reply = (status, message) => (form ? requestPage(env, { message, status }) : json({ ok: status === 200, message }, status));
-  if (!(await hit(env, `ra:ip:${w.ip}`, 5, 3600_000))) return reply(429, 'Too many requests. Please try again later.');
+  // Turnstile first (F2): no D1 write (not even a rate counter) for a request that did not pass it
   if (!(await turnstileOk(env, data['cf-turnstile-response'] || data.turnstile, w.ip, request))) return reply(400, 'The check that you are a person did not pass. Please try again.');
+  if (!(await hit(env, `ra:ip:${w.ip}`, 5, 3600_000))) return reply(429, 'Too many requests. Please try again later.');
   // the overall daily cap counts only requests that passed Turnstile (else anyone could use it up without solving one)
   if (!(await hit(env, 'ra:all', 30, 86400_000))) return reply(429, 'Too many requests. Please try again later.');
   const email = String(data.email || '').trim().toLowerCase();

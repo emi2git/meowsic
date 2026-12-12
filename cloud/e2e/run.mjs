@@ -86,6 +86,17 @@ async function main() {
   await A.page.goto(`${base}/#/item/${sc.id}`, { waitUntil: 'networkidle0' });
   const drawn = await A.page.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).then(() => true).catch(() => false);
   check(drawn, 'the score opens and is drawn');
+  // F11: Back is a click handler now (the CSP blocks javascript: URLs), and the page itself gets no 'wasm-unsafe-eval'
+  const backOk = await A.page.evaluate(async () => {
+    const before = location.hash;
+    document.querySelector('.item-top .back').click();
+    await new Promise((r) => setTimeout(r, 600));
+    return { before, after: location.hash };
+  });
+  check(backOk.before.startsWith('#/item/') && !backOk.after.startsWith('#/item/' + backOk.before.split('/')[2]), `Back works in cloud mode (${backOk.before} → ${backOk.after})`);
+  check(!(res.headers()['content-security-policy'] || '').includes('wasm-unsafe-eval'), "the app page's CSP has no 'wasm-unsafe-eval'");
+  await A.page.goto(`${base}/#/item/${sc.id}`, { waitUntil: 'networkidle0' });
+  await A.page.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).catch(() => {});
   await shot(A.page, '3-score');
   const acts = await A.page.evaluate(async () => (await (await fetch('/api/activity')).json()).filter((a) => a.type === 'edit-notes').length);
   check(acts === 1, 'the save is in Activities with an Undo');

@@ -96,6 +96,11 @@ LOCKED_LOGIN = ("This video needs your Facebook login, but macOS is asking for p
 
 def _ytdlp(url: str, login: bool = False) -> list:
     cmd = ["yt-dlp", "--no-playlist", "--no-warnings"]
+    # the Mac helper (cloud jobs: hostile input) limits yt-dlp to the allowed sites' extractors, so a link can't
+    # reach any other site through yt-dlp's generic extractor or a redirect (mac/helper.py sets it)
+    ext = os.environ.get("MEOWSIC_YTDLP_EXTRACTORS", "").strip()
+    if ext and re.fullmatch(r"[a-z0-9_,]+", ext):
+        cmd += ["--use-extractors", ext]
     if login:
         cmd += ["--cookies-from-browser", LOGIN_BROWSER]
     return cmd

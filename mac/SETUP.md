@@ -26,10 +26,13 @@ security add-generic-password -U -s meowsic-cf-access  -a client-secret -T /usr/
   "baseUrl": "https://<the Worker's host>",
   "backupDir": "/Users/<you>/Library/CloudStorage/SynologyDrive-SynologySync/Meowsic Backup",
   "kinds": ["transcribe", "omr", "sing", "version"],
-  "linkHosts": ["youtube.com", "youtu.be", "youtube-nocookie.com", "facebook.com", "fb.watch", "fb.com"]
+  "linkHosts": ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "youtube-nocookie.com",
+                "www.youtube-nocookie.com", "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com",
+                "fb.watch", "www.fb.watch", "fb.com", "www.fb.com"]
 }
 ```
-Only `baseUrl` and `backupDir` are needed; the rest shows the defaults. The Synology folder suggested is a new
+Only `baseUrl` and `backupDir` are needed; the rest shows the defaults. `linkHosts` are exact host names (no
+"any subdomain"); redirect endpoints (`/redirect`, `l.php` …) are always refused. The Synology folder suggested is a new
 `Meowsic Backup` folder in `SynologyDrive-SynologySync` (`SynologyDrive-SynologyFamily` also exists; pick one):
 `mkdir -p ~/Library/CloudStorage/SynologyDrive-SynologySync/Meowsic\ Backup`.
 

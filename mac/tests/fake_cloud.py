@@ -94,18 +94,19 @@ class Fake:
                         kinds = json.loads(body or b'{}').get('kinds') or []
                         j = next((j for j in fake.jobs.values() if j['status'] == 'queued' and j['kind'] in kinds), None)
                         if not j: return self._send(204)
-                        j['status'] = 'running'
-                        return self._send(200, {'job': {k: j[k] for k in ('id', 'kind', 'title', 'params', 'inputs')}, 'leaseSeconds': 6})
+                        j['status'], j['lease'] = 'running', f'lease-{j["id"]}'
+                        return self._send(200, {'job': {**{k: j[k] for k in ('id', 'kind', 'title', 'params', 'inputs')}, 'lease': j['lease']}, 'leaseSeconds': 6})
+                    lease = self.headers.get('X-Lease-Id')  # like the Worker: every job call names the lease it holds
                     mt = re.fullmatch(r'/api/mac/files/(.+)', path)
                     if m == 'GET' and mt:
                         key = mt.group(1)
-                        ok = any(j['status'] == 'running' and any(i.get('key') == key for i in j['inputs']) for j in fake.jobs.values())
+                        ok = any(j['status'] == 'running' and j.get('lease') == lease and any(i.get('key') == key for i in j['inputs']) for j in fake.jobs.values())
                         if not ok or key not in fake.r2: return self._send(404, {'error': 'no'})
                         return self._send(200, raw=fake.r2[key]['data'], ctype='application/octet-stream')
                     mt = re.fullmatch(r'/api/mac/jobs/([^/]+)/(heartbeat|done|failed|files/(.+))', path)
                     if not mt or mt.group(1) not in fake.jobs: return self._send(404, {'error': 'no job'})
                     j = fake.jobs[mt.group(1)]
-                    if j['status'] != 'running': return self._send(409, {'error': 'not running'})
+                    if j['status'] != 'running' or lease != j.get('lease'): return self._send(409, {'error': 'not running / not your lease', 'lost': True})
                     what = mt.group(2)
                     if what == 'heartbeat':
                         j['beats'].append(json.loads(body or b'{}'))

@@ -16,7 +16,7 @@ export function itemView(main, { parts }) {
     main.innerHTML = `<div class="empty big">${CAT}<p>This item is not in the library.</p><a class="btn" href="${HOME}">Back to library</a></div>`;
     return;
   }
-  const back = history.length > 1 ? 'javascript:history.back()' : HOME;
+  const back = HOME; // with history: the click handler below goes back (no javascript: URL; the cloud CSP blocks it)
   main.innerHTML = `
     <div class="viewer k-${it.kind}">
       <header class="top item-top">
@@ -62,6 +62,7 @@ export function itemView(main, { parts }) {
 
   // ⋯ = Info · the kind's tools · Export ▸ · Move to Trash (actions.viewerMenu); Info is where everything is edited
   $('#it-title', main).onclick = () => openInfo(it.id);
+  $('.item-top .back', main).onclick = (e) => { if (history.length > 1) { e.preventDefault(); history.back(); } };
   $('#it-more', main).onclick = (e) => viewerMenu(e.currentTarget, it.id, it.kind === 'sheet' ? { tools: sheetTools(it, view), exports: sheetExports(it, view) }
     : it.kind === 'score' ? { tools: scoreTools(it, view), exports: scoreExportMenu(it, view) } : { exports: chordsExports(it) });
 

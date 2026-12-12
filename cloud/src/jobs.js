@@ -1,6 +1,6 @@
 // Jobs as the app sees them (jobs.py): create / list / status / cancel / dismiss, the audio upload, and retry of a
 // failed job. Jobs only wait here: the Mac helper (mac.js, /api/mac/*) claims and runs them.
-import { HttpError, json, now, readJson, uid, LIMITS, MB } from './http.js';
+import { HttpError, json, now, readJson, sha256Hex, uid, LIMITS, MB } from './http.js';
 import { mustItem } from './library.js';
 import { itemKey } from './scores.js';
 
@@ -12,6 +12,23 @@ export const LYRICS_MAC_ONLY = 'Words from a sheet (a lyrics job) need the Mac f
 const PARAMS = ['url', 'fromItemId', 'sheetId', 'artist', 'tags', 'key', 'voice', 'octave'];
 const YOUTUBE = ['youtube.com', 'youtu.be', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'];
 const FACEBOOK = ['facebook.com', 'fb.watch', 'm.facebook.com', 'fb.com', 'web.facebook.com'];
+export const VERSIONS = ['original', 'vocal', 'lead', 'duet', 'accomp', 'clear', 'pro', 'easy', 'voice'];
+const REDIRECT_PATHS = /^\/(redirect|attribution_link|l\.php|lsr\.php|flx\/|share\/l\/|linkshim)/i;
+
+/** A job link (F8): https, a host from the exact list (www. allowed), no user:pass, no port, no redirect endpoint. */
+export function cleanLink(v) {
+  const bad = () => { throw new HttpError(400, 'Paste a YouTube or Facebook link (or upload an audio file).'); };
+  if (typeof v !== 'string' || v.length > 600 || /[\s\u0000-\u001f\u007f\\]/.test(v)) bad();
+  let u;
+  try { u = new URL(/^[a-z]+:\/\//i.test(v) ? v : `https://${v}`); } catch { bad(); }
+  if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.port) bad();
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  const bare = host.startsWith('www.') ? host.slice(4) : host;
+  if (!/^[a-z0-9.-]+$/.test(host) || ![...YOUTUBE, ...FACEBOOK].includes(bare)) bad();
+  if (/%(2f|5c|2e|00)/i.test(u.pathname) || REDIRECT_PATHS.test(u.pathname)) bad();
+  return `https://${host}${u.pathname}${u.search}`;
+}
+const text = (v, n, what) => { if (v === undefined) return undefined; if (typeof v !== 'string') throw new HttpError(400, `${what} must be text`); return v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n); };
 const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'mp4', 'mov', 'm4v', 'webm'];
 
 const parse = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
@@ -79,16 +96,24 @@ export async function createJob(request, env) {
   const kind = body.kind || (body.gen ? 'version' : 'transcribe');
   if (kind === 'lyrics') throw new HttpError(501, LYRICS_MAC_ONLY, { macOnly: true, feature: 'Lyrics from a sheet' });
   if (!USER_KINDS.includes(kind)) throw new HttpError(400, `kind must be one of ${USER_KINDS.join(', ')}`);
+  // every param checked here (F8): the Mac helper checks again, but the queue never holds junk
   const params = {};
   for (const k of PARAMS) if (body[k] !== undefined && body[k] !== null && body[k] !== '') params[k] = body[k];
-  if (params.tags && !Array.isArray(params.tags)) delete params.tags;
-  let title = String(body.title || '').trim(), source = String(body.source || ''), inputs = [];
-  const outputs = Array.isArray(body.outputs) ? body.outputs.map(String).slice(0, 8) : [];
+  for (const k of ['fromItemId', 'sheetId']) if (params[k] !== undefined && !(typeof params[k] === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(params[k]))) throw new HttpError(400, `${k} is not an item id`);
+  if (params.artist !== undefined) params.artist = text(params.artist, 200, 'artist');
+  if (params.tags !== undefined) {
+    if (!Array.isArray(params.tags) || params.tags.length > 30 || params.tags.some((t) => typeof t !== 'string')) throw new HttpError(400, 'tags must be a short list of text');
+    params.tags = params.tags.map((t) => text(t, 60, 'tag')).filter(Boolean);
+  }
+  if (params.key !== undefined && !(typeof params.key === 'string' && /^[A-G][#b]?m?( (major|minor))?$/.test(params.key))) throw new HttpError(400, 'key must look like C, F#m or Bb major');
+  if (params.voice !== undefined && !(typeof params.voice === 'string' && /^[a-z][a-z0-9_]{1,30}$/.test(params.voice))) throw new HttpError(400, 'Unknown voice');
+  if (params.octave !== undefined && !(Number.isInteger(params.octave) && params.octave >= -2 && params.octave <= 2)) throw new HttpError(400, 'octave must be a whole number from -2 to 2');
+  let title = String(text(body.title, 300, 'title') || ''), source = String(text(body.source, 300, 'source') || ''), inputs = [];
+  if (body.outputs !== undefined && !(Array.isArray(body.outputs) && body.outputs.length <= 8 && body.outputs.every((o) => VERSIONS.includes(o)))) throw new HttpError(400, `outputs: some of ${VERSIONS.join(', ')}`);
+  const outputs = body.outputs ? [...new Set(body.outputs)] : [];
   if (kind === 'transcribe') {
-    const p = platformOf(params.url);
-    if (!['YouTube', 'Facebook'].includes(p)) throw new HttpError(400, 'Paste a YouTube or Facebook link (or upload an audio file).');
-    if (!/^https?:\/\//i.test(params.url)) params.url = `https://${params.url}`;
-    source = p;
+    params.url = cleanLink(params.url);
+    source = platformOf(params.url);
   } else if (kind === 'omr') {
     if (!params.fromItemId) throw new HttpError(400, 'fromItemId (the sheet) is required');
     const s = await sheetInputs(env, params.fromItemId);
@@ -112,7 +137,8 @@ const outputsOf = (v) => {
   v = String(v || '').trim();
   let out;
   try { out = v.startsWith('[') ? JSON.parse(v) : v.split(',').map((x) => x.trim()).filter(Boolean); } catch { throw new HttpError(400, 'outputs must be a JSON list or comma-separated'); }
-  return out.length ? out.map(String).slice(0, 8) : ['original'];
+  if (!Array.isArray(out) || out.length > 8 || out.some((o) => !VERSIONS.includes(o))) throw new HttpError(400, `outputs: some of ${VERSIONS.join(', ')}`);
+  return out.length ? [...new Set(out)] : ['original'];
 };
 
 /** POST /api/jobs/upload (multipart: file, title, outputs, artist, tags, source): an audio / video file → a transcribe job. */
@@ -133,12 +159,15 @@ export async function uploadJob(request, env) {
   try { tags = JSON.parse(form.get('tags') || '[]'); } catch { throw new HttpError(400, 'tags must be a JSON list'); }
   const id = uid('job');
   const key = `jobs/${id}/in/upload.${ext}`;
-  const obj = await env.FILES.put(key, file, { httpMetadata: { contentType: 'application/octet-stream' } });
+  // its SHA-256 goes with the job input so the Mac helper can check what it downloads (F12)
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const sha256 = await sha256Hex(bytes);
+  const obj = await env.FILES.put(key, bytes, { httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: { sha256 } });
   const title = String(form.get('title') || '').trim() || name.replace(/\.[^.]+$/, '');
   const outs = outputsOf(form.get('outputs'));
   const params = { upload: `upload.${ext}`, fileName: name, outputs: outs, ...(String(form.get('artist') || '') ? { artist: String(form.get('artist')).slice(0, 200) } : {}), ...(Array.isArray(tags) && tags.length ? { tags: tags.map(String) } : {}) };
   return json(await insertJob(env, { id, kind: 'transcribe', title, source: String(form.get('source') || '') || `Audio file · ${name}`, outputs: outs, params,
-    inputs: [{ name: `upload.${ext}`, key, size: obj.size, sha256: '' }] }), 201);
+    inputs: [{ name: `upload.${ext}`, key, size: obj.size, sha256 }] }), 201);
 }
 
 export async function cancelJobRow(env, id) {

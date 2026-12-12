@@ -120,9 +120,17 @@ openssl rand -base64 48 | tr -d '\n' | npx wrangler secret put APPROVAL_SECRET
 Check: `grep REPLACE wrangler.toml` prints nothing; `npx wrangler secret list` shows TURNSTILE_SECRET, APPROVAL_SECRET,
 MAC_HELPER_TOKEN_SHA256, MAC_BACKUP_TOKEN_SHA256.
 
-## 11. Optional hardening (free)
-- Dashboard → `example.com` → **Security → WAF → Rate limiting rules → Create**: if URI Path equals `/api/request-access`,
-  10 requests per 10 seconds per IP → Block 1 minute.
+## 11. Hardening switches (free; do them all)
+- **Security → WAF → Rate limiting rules → Create** (the free plan has one rule): if URI Path equals
+  `/api/request-access`, **5 requests per 1 minute per IP → Block 10 minutes**. The open page is the one thing a
+  stranger can reach; this keeps a flood away from the Worker and D1.
+- **Rules → Settings → Normalize incoming URLs**: on, and **Normalize URLs to origin**: on (paths like
+  `/request-access/.%2e/api/…` are cleaned before Access matches its paths; the Worker also refuses them).
+- **Zero Trust → Settings → Authentication**: the Access applications have **Binding cookie** on (the Access cookie
+  can't be copied to another browser). A device revoke in `/admin/devices` only signs out one browser; to lock a
+  person out, revoke the user in `/admin/users` and remove the email from the Access policy.
+- **Notifications** (Dashboard → Notifications → Add): **Usage-based billing / Workers usage** and **D1 usage** alerts
+  to your Gmail, so a spike in requests, D1 rows written or storage is seen before the free limits stop the app.
 - **SSL/TLS → Edge Certificates**: Always Use HTTPS on, minimum TLS 1.2.
 
 ## 12. Test before data goes in

@@ -27,11 +27,15 @@ export async function dashboard(env) {
 <p><a href="/admin/mail">Mail</a> (${u.counts.unsent} not sent, kept here) · ${u.counts.visits_day} visits in 24 h · ${u.counts.visits_week} in 7 days · ${u.counts.pending ? `<a href="/admin/requests">${u.counts.pending} access request(s) waiting</a>` : 'no requests waiting'}</p>
 <h2>Who</h2><table><tr><th>Email</th><th>Status</th><th>Devices</th><th>First seen</th><th>Last seen</th><th>Requests</th></tr>
 ${u.users.map((r) => `<tr><td>${esc(r.email)}${r.role === 'admin' ? ' <span class="muted">admin</span>' : ''}</td><td>${esc(r.status)}</td><td>${r.devices}</td><td>${esc(fmtTime(r.first_seen))}</td><td>${esc(fmtTime(r.last_seen))}</td><td>${r.requests}</td></tr>`).join('')}</table>
-<h2>Devices</h2>${deviceTable(u.devices)}
+<h2>Devices</h2>${DEVICE_NOTE}${deviceTable(u.devices)}
 <h2>Recent visits</h2><table><tr><th>When</th><th>Who</th><th>Where</th><th>IP</th><th>Device</th><th>Requests</th></tr>
 ${u.visits.map((v) => `<tr><td>${esc(fmtTime(v.started))} – ${esc(fmtTime(v.last).slice(11))}</td><td>${esc(v.email)}</td><td>${esc(place(v))}</td><td>${esc(v.ip)}</td><td>${esc(devName.get(v.device_id) || v.device_id.slice(0, 8))}</td><td>${v.requests}</td></tr>`).join('')}</table>
 <p class="muted">Visits are kept 90 days.</p>`);
 }
+
+// F4: a device is only a cookie in one browser. Revoking it signs out that browser; someone who clears cookies is a
+// "new device" again. Real lockout = revoke the user (Users) and remove them from the Access policy.
+export const DEVICE_NOTE = '<p class="muted note-device">Revoke here signs out <strong>one browser</strong> (its device cookie). It does not lock a person out: a browser that clears its cookies comes back as a new device (and you get a new-device alert). To lock someone out, revoke the <a href="/admin/users">user</a> and remove their email from the Cloudflare Access policy.</p>';
 
 function deviceTable(devices, focus = '') {
   return `<table><tr><th>Who</th><th>Device</th><th>Where</th><th>IP</th><th>First seen</th><th>Last seen</th><th>Requests</th><th></th></tr>
@@ -44,7 +48,7 @@ ${d.revoked_at ? `<span class="muted">revoked</span> <button name="action" value
 export async function devicesPage(request, env) {
   const focus = new URL(request.url).searchParams.get('device') || '';
   const rows = (await env.DB.prepare('SELECT * FROM devices ORDER BY (id=?) DESC, last_seen DESC LIMIT 300').bind(focus).all()).results;
-  return page('Devices · Meowsic admin', `${adminNav()}<h1>Devices</h1>${focus ? '<p>The device from the alert is highlighted.</p>' : ''}${deviceTable(rows, focus)}`);
+  return page('Devices · Meowsic admin', `${adminNav()}<h1>Devices</h1>${focus ? '<p>The device from the alert is highlighted.</p>' : ''}${DEVICE_NOTE}${deviceTable(rows, focus)}`);
 }
 
 export async function requestsPage(env) {

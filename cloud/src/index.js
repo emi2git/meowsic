@@ -16,6 +16,7 @@ import { listActivity, undo, logEvent, finalize } from './undo.js';
 import { notInCloud } from './maconly.js';
 import { page, esc } from './html.js';
 import { prune as pruneRate, hit, add } from './rate.js';
+import { d1Write } from './quota.js';
 
 const ID = '([^/]+)';
 const r = (method, path, fn) => [method, new RegExp(`^${path}$`), fn];
@@ -136,7 +137,10 @@ const BASE_HEADERS = {
 const CSP_JSON = "default-src 'none'; frame-ancestors 'none'";
 const CSP_PAGE = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const CSP_REQUEST = `default-src 'none'; script-src ${TURNSTILE_ORIGIN}; frame-src ${TURNSTILE_ORIGIN}; connect-src ${TURNSTILE_ORIGIN}; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`;
-const appCsp = (hashes) => `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${hashes.map((h) => ` '${h}'`).join('')}; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
+// 'wasm-unsafe-eval' only for the score engine's Web Worker and Pyodide (F11): a worker runs under its own script's
+// CSP, so the app page itself never may compile WebAssembly
+const WASM_SCRIPTS = /^\/(js\/engine\/|vendor\/pyodide\/)/;
+const appCsp = (hashes, wasm = false) => `default-src 'self'; script-src 'self'${wasm ? " 'wasm-unsafe-eval'" : ''}${hashes.map((h) => ` '${h}'`).join('')}; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
 
 let htmlHashes = { etag: null, hashes: [] };
 async function inlineHashes(html, etag) {
@@ -162,7 +166,7 @@ async function asset(request, env) {
   const type = res.headers.get('content-type') || '';
   // scripts get the app's policy too: a Web Worker (the Pyodide engine, web/js/engine/worker.js) runs under its own
   // script's CSP and needs 'wasm-unsafe-eval'; other assets get the strict one
-  if (/javascript/.test(type)) return withHeaders(res, appCsp([]));
+  if (/javascript/.test(type)) return withHeaders(res, appCsp([], WASM_SCRIPTS.test(new URL(request.url).pathname)));
   if (!type.includes('text/html')) return withHeaders(res, CSP_JSON.replace("default-src 'none'", "default-src 'self'"));
   const html = await res.text();
   const hashes = await inlineHashes(html, res.headers.get('etag'));
@@ -174,12 +178,20 @@ async function asset(request, env) {
 function errorResponse(e, request) {
   const url = new URL(request.url);
   const wantsHtml = !url.pathname.startsWith('/api/') && (request.headers.get('accept') || '').includes('text/html');
+  // a removed user or a revoked device: a page load also wipes the app's copy on this device (Clear-Site-Data)
+  const wipe = (r) => { const h = new Headers(r.headers); h.set('Clear-Site-Data', '"cache", "cookies", "storage"'); h.set('Cache-Control', 'no-store'); return new Response(r.body, { status: r.status, headers: h }); };
   if (e instanceof AuthError) {
-    if (wantsHtml) return page('Meowsic', `<h1>Meowsic</h1><div class="card"><p>${esc(e.message)}</p><p><a href="/request-access">Request access</a></p></div>`, { status: e.status });
+    if (wantsHtml) {
+      const r = page('Meowsic', `<h1>Meowsic</h1><div class="card"><p>${esc(e.message)}</p><p><a href="/request-access">Request access</a></p></div>`, { status: e.status });
+      return e.reason === 'revoked' ? wipe(r) : r;
+    }
     return json({ detail: e.message, auth: e.reason }, e.status);
   }
   if (e instanceof HttpError) {
-    if (wantsHtml) return page('Meowsic', `<h1>${e.status}</h1><div class="card"><p>${esc(typeof e.detail === 'string' ? e.detail : e.detail?.message || 'Error')}</p></div>`, { status: e.status });
+    if (wantsHtml) {
+      const r = page('Meowsic', `<h1>${e.status}</h1><div class="card"><p>${esc(typeof e.detail === 'string' ? e.detail : e.detail?.message || 'Error')}</p></div>`, { status: e.status });
+      return e.extra?.auth === 'device-revoked' ? wipe(r) : r;
+    }
     return json({ detail: e.detail, ...e.extra }, e.status);
   }
   // never log bodies (lyrics, titles): only the error kind and the path shape
@@ -203,7 +215,7 @@ function preflight(request, env) {
     if (new URL(request.url).host !== new URL(env.PUBLIC_ORIGIN).host) return json({ detail: 'Unknown host' }, 421);
   }
   const raw = request.url.replace(/^[a-z]+:\/\/[^/]*/i, '').split('?')[0];
-  if (/%2f|%5c|%2e%2e|\\|%00/i.test(raw) || /(^|\/)\.\.?(\/|$)/.test(raw)) return json({ detail: 'Bad path' }, 400);
+  if (/%2f|%5c|%2e%2e|\\|%00/i.test(raw) || /(^|\/)(\.|%2e){1,2}(\/|$)/i.test(raw)) return json({ detail: 'Bad path' }, 400);
   return null;
 }
 
@@ -218,11 +230,33 @@ library from this device (offline copy, drafts, settings) and signs you out.</p>
   return withHeaders(new Response(null, { status: 303, headers: { Location: to, 'Clear-Site-Data': '"cache", "cookies", "storage"', 'Cache-Control': 'no-store' } }), CSP_PAGE);
 }
 
+// CSRF (F1): every /api write must come from the app's own origin (Origin = PUBLIC_ORIGIN, or Sec-Fetch-Site:
+// same-origin when a browser sends no Origin), and carry JSON, except the few routes that take another body type.
+const BODY_TYPES = [
+  [/^\/api\/(sheets|jobs\/upload)$/, /^multipart\/form-data\b/],
+  [/^\/api\/items\/[^/]+\/musicxml$/, /^(application\/vnd\.recordare\.musicxml\+xml|application\/xml|text\/xml)\b/],
+  [/^\/api\/items\/[^/]+\/editsession\/end$/, /^text\/plain\b/], // navigator.sendBeacon when the page closes
+];
+export function checkWrite(request, env, path) {
+  const origin = request.headers.get('origin');
+  const own = isDev(env) ? new URL(request.url).origin : new URL(env.PUBLIC_ORIGIN).origin;
+  const ok = origin ? origin === own : request.headers.get('sec-fetch-site') === 'same-origin';
+  if (!ok) throw new HttpError(403, 'Cross-site request refused');
+  // a body needs a Content-Length (F2): the per-user byte cap counts it, and the runtime holds the body to it
+  if (request.headers.has('transfer-encoding') || (request.body && !request.headers.has('content-length'))) throw new HttpError(411, 'Content-Length is required');
+  if (!(Number(request.headers.get('content-length') || 0) > 0)) return;
+  const ct = (request.headers.get('content-type') || '').toLowerCase().trim();
+  if (/^application\/json\b/.test(ct)) return;
+  if (BODY_TYPES.some(([p, t]) => p.test(path) && t.test(ct))) return;
+  throw new HttpError(415, 'This request needs Content-Type: application/json');
+}
+
 async function writeCap(request, env, user) {
   const day = 86400_000, k = `w:${user.email}`;
   if (!(await hit(env, `${k}:n`, WRITE_CAPS.writes, day))) throw new HttpError(429, 'Too many changes today. Please try again tomorrow.');
   const len = Number(request.headers.get('content-length') || 0);
   if (len > 0 && !(await add(env, `${k}:b`, len, WRITE_CAPS.bytes, day))) throw new HttpError(429, 'Too much uploaded today. Please try again tomorrow.');
+  if (/^application\/json\b/i.test(request.headers.get('content-type') || '')) await d1Write(env, user.email, len); // JSON ends in D1 (F6)
 }
 
 async function handle(request, env, ctx) {
@@ -243,8 +277,12 @@ async function handle(request, env, ctx) {
     return withHeaders(res, (res.headers.get('content-type') || '').includes('html') ? CSP_REQUEST : CSP_JSON);
   }
 
-  // the Mac helper: bearer token, no Access login (Access Service Token in front)
+  // the Mac helper: bearer token, no Access login (Access Service Token in front). Access forwards a service-token
+  // request with Cf-Access-Jwt-Assertion (or the client id header when the policy is Service Auth); a request
+  // without either did not come through the /api/mac Access application (F7: e.g. a path normalised by workerd
+  // from an open path) and is refused before the token is even looked at. Dev (localhost) has no Access.
   if (path.startsWith('/api/mac/')) {
+    if (!isDev(env) && !request.headers.get('cf-access-jwt-assertion') && !request.headers.get('cf-access-client-id')) throw new HttpError(403, 'The Mac helper must come through Access (service token)');
     const scope = await mac.macScope(request, env);
     const backup = path.startsWith('/api/mac/backup/');
     if ((backup && scope !== 'backup') || (!backup && scope !== 'jobs')) throw new HttpError(403, `This token's scope is ${scope}`);
@@ -254,16 +292,20 @@ async function handle(request, env, ctx) {
     return withHeaders(await hit.fn({ request, env, ctx, m: hit.m }), CSP_JSON);
   }
 
+  // sign out works even for a removed user or a revoked device (it only wipes this browser), so before sign-in (F5)
+  if (path === '/signout') return signOut(request, env, method);
+  const isWrite = method !== 'GET' && method !== 'HEAD';
+  if (isWrite && path.startsWith('/api/')) checkWrite(request, env, path);
+
   // everything else: Access JWT + users allowlist, then the device
   const user = await authenticate(request, env);
   const isApi = path.startsWith('/api/');
   const isAdmin = path === '/admin' || path.startsWith('/admin/');
   const navigation = request.headers.get('sec-fetch-mode') === 'navigate' || (request.headers.get('accept') || '').includes('text/html');
   let device = null;
-  if (isApi || isAdmin || navigation) device = await track(request, env, ctx, user);
+  if (isApi || isAdmin || navigation) device = await track(request, env, ctx, user, { quiet: isApi && !isWrite });
   const finish = (res) => { if (device?.setCookie) { const h = new Headers(res.headers); h.append('Set-Cookie', device.setCookie); return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); } return res; };
 
-  if (path === '/signout') return signOut(request, env, method);
   if (isAdmin) {
     needAdmin(user);
     const hit = match(ADMIN, method, path);

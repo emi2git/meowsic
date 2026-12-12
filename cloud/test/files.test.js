@@ -75,6 +75,9 @@ describe('sheet upload and item files', () => {
     expect(r.status).toBe(201);
     const job = await j(r);
     expect(job).toMatchObject({ kind: 'transcribe', status: 'queued', title: 'Tune', outputs: ['original', 'easy'] });
+    // F12: the input carries the upload's real SHA-256 (the Mac helper refuses inputs without one)
+    const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', m4a))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    expect((await env.DB.prepare('SELECT sha256 FROM job_input WHERE job_id=?').bind(job.id).first()).sha256).toBe(hex);
     const bad = new FormData();
     bad.append('file', new File(['<html></html>'], 'x.html'));
     expect((await call('/api/jobs/upload', { body: bad })).status).toBe(415);

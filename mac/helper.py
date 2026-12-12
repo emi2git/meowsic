@@ -41,7 +41,13 @@ from common import (KC_ACCESS_ID, KC_ACCESS_SECRET, KC_HELPER_TOKEN, REPO, STATE
 log = setup_log('helper')
 SCORE_VERSIONS = ('original', 'vocal', 'lead', 'duet', 'accomp', 'clear', 'pro', 'easy')
 DEFAULT_KINDS = ('transcribe', 'omr', 'sing', 'version')
-DEFAULT_HOSTS = ('youtube.com', 'youtu.be', 'youtube-nocookie.com', 'facebook.com', 'fb.watch', 'fb.com')
+# exact host names only (no "any subdomain"): a link must name one of these
+DEFAULT_HOSTS = ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'youtube-nocookie.com',
+                 'www.youtube-nocookie.com', 'facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'fb.watch',
+                 'www.fb.watch', 'fb.com', 'www.fb.com')
+# redirect / link-out endpoints on those sites (they forward to any URL): never a job's link
+REDIRECT_PATHS = re.compile(r'^/(redirect|attribution_link|l\.php|lsr\.php|flx/|share/l/|linkshim)', re.I)
+YTDLP_EXTRACTORS = 'youtube,facebook'
 MB = 1 << 20
 AUDIO_EXT = ('.mp3', '.m4a', '.aac', '.wav', '.aif', '.aiff', '.flac', '.ogg', '.opus', '.mp4', '.mov', '.m4v', '.webm')
 # per kind: inputs (min, max), bytes per input, bytes in all, file types, wall-clock timeout (s)
@@ -96,17 +102,23 @@ class Settings:
 # ---------- checking a job (hostile input) ----------
 
 def allowed_link(url, hosts) -> str:
-    """https://<allowed host>/<path>?<query>, or BadJob. No user:pass@, no port, no control characters."""
-    if not isinstance(url, str) or len(url) > 600 or re.search(r'[\s\x00-\x1f\x7f]', url):
+    """https://<allowed host>/<path>?<query>, or BadJob. The host must be exactly one of `hosts` (plain a-z 0-9 . -);
+    no user:pass@, no port, no backslash / control characters, no encoded slashes, no redirect endpoints."""
+    if not isinstance(url, str) or len(url) > 600 or re.search(r'[\s\x00-\x1f\x7f\\]', url):
         raise BadJob('link is not allowed')
     u = urllib.parse.urlsplit(url if '://' in url else 'https://' + url)
     try: port = u.port
     except ValueError: raise BadJob('link is not allowed')
-    host = (u.hostname or '').lower().rstrip('.')
-    if u.scheme not in ('http', 'https') or u.username or u.password or port or not host:
+    if u.scheme not in ('http', 'https') or '@' in u.netloc or u.username or u.password or port:
         raise BadJob('link is not allowed')
-    if not any(host == h or host.endswith('.' + h) for h in hosts):
+    host = (u.hostname or '').lower()
+    if not re.fullmatch(r'[a-z0-9.-]{1,253}', host) or u.netloc.lower().rstrip('.') != host.rstrip('.'):
+        raise BadJob('link is not allowed')
+    host = host.rstrip('.')
+    if host not in hosts:
         raise BadJob('link is not from an allowed site')
+    if re.search(r'%(2f|5c|2e|00)', u.path, re.I) or REDIRECT_PATHS.match(u.path or '/'):
+        raise BadJob('link is not allowed (a redirect or an encoded path)')
     return urllib.parse.urlunsplit(('https', host, u.path or '/', u.query, ''))
 
 
@@ -170,10 +182,7 @@ def check_inputs(kind, inputs) -> list[dict]:
                 or re.search(r'[\x00-\x1f\x7f\\]', key):
             raise BadJob('bad input key')
         if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= lim['each']: raise BadJob(f'{kind}: input too big or empty')
-        # the Worker does not hash an audio upload (up to 80 MB: too much CPU for the free plan's 10 ms): its sha256
-        # is '' and only the size is checked; every other input (pages, scores) must carry its sha256
-        upload = kind == 'transcribe' and sha == '' and ext in AUDIO_EXT
-        if not isinstance(sha, str) or not (upload or re.fullmatch(r'[0-9a-f]{64}', sha)): raise BadJob('input sha256 missing')
+        if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha): raise BadJob('input sha256 missing')
         total += size
         out.append({'key': key, 'size': size, 'sha256': sha, 'local': f'in-{n}{".jpg" if ext == ".jpeg" else ext}'})
     if total > lim['total']: raise BadJob(f'{kind}: inputs too big in all')
@@ -189,7 +198,10 @@ def sniff(path: Path, ext: str):
         data = path.read_bytes()
         if not data.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'<') or b'<score-partwise' not in data[:256 * 1024]:
             raise BadJob('the score is not MusicXML (score-partwise)')
-        if b'<!ENTITY' in data or b'<!entity' in data: raise BadJob('the score declares XML entities')
+        if re.search(rb'<!ENTITY', data, re.I): raise BadJob('the score declares XML entities')
+        dt = re.search(rb'<!DOCTYPE[^>\[]*', data, re.I)
+        if dt and re.search(rb'\b(SYSTEM|PUBLIC)\b', dt.group(0), re.I) and not re.search(rb'PUBLIC\s+"-//Recordare//DTD MusicXML [0-9.]+ (Partwise|Timewise)//EN"', dt.group(0)):
+            raise BadJob('the score points to an outside DTD')
 
 
 # ---------- running one job ----------
@@ -235,6 +247,11 @@ class Runner:
         t0 = time.time()
         log.info('job %s: claimed (%s, lease %ss)', jid, kind, lease)
         self.st.work_root.mkdir(parents=True, exist_ok=True)
+        # every call about this job names the lease the claim gave (the Worker refuses the others: 409 / 403)
+        lid = str(job.get('lease') or '')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', lid):
+            log.warning('job %s: claim without a lease id: ignored', jid); return 'failed'
+        self.cl.headers['X-Lease-Id'] = lid
         work = Path(tempfile.mkdtemp(prefix=f'{jid}-', dir=self.st.work_root))
         try:
             try:
@@ -278,6 +295,7 @@ class Runner:
             finally:
                 hb.stop()
         finally:
+            self.cl.headers.pop('X-Lease-Id', None)
             shutil.rmtree(work, ignore_errors=True)
 
     def download(self, jid, ins, work: Path, kind, hb) -> list[Path]:
@@ -290,7 +308,7 @@ class Runner:
                 n, sha, _ = self.cl.download(f'/api/mac/files/{_q(i["key"], "/")}', dest, i['size'], timeout=300)
             except ValueError as e:
                 raise BadJob(str(e))
-            if n != i['size'] or (i['sha256'] and sha != i['sha256']):
+            if n != i['size'] or sha != i['sha256']:
                 raise BadJob('an input file does not match its size / sha256')
             sniff(dest, dest.suffix)
             out.append(dest)
@@ -305,6 +323,7 @@ class Runner:
         cmd = [str(self.st.python), '-I', str(REPO / 'mac' / 'run_job.py'), '--work', str(work), '--spec', str(work / 'spec.json')]
         env = {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(Path.home()),
                'TMPDIR': str(work), 'LANG': 'en_US.UTF-8', 'MEOWSIC_DATA': str(work / 'lib'), 'PYTHONUNBUFFERED': '1',
+               'MEOWSIC_YTDLP_EXTRACTORS': YTDLP_EXTRACTORS,
                **{k: v for k, v in os.environ.items() if k in ('HF_HUB_CACHE', 'TORCH_HOME', 'MEOWSIC_PDF', 'MEOWSIC_CHORDS', 'MEOWSIC_SOULX')}}
         if self.st.engines:  # tests: fake engines, and their STUB_* switches
             cmd += ['--engines', self.st.engines]

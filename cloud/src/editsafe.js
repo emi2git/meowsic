@@ -89,6 +89,8 @@ export async function putDraft(request, env, itemId) {
   const body = await readJson(request, LIMITS.draft);
   const s = sid(body.session || request.headers.get(EDIT_HEADER));
   if (!Array.isArray(body.ops)) throw new HttpError(400, 'ops: a list of edits');
+  const { QUOTA, tooBig } = await import('./quota.js');
+  if (JSON.stringify(body.ops).length > QUOTA.draftOps) throw tooBig('The draft’s list of edits', QUOTA.draftOps); // F6: ops live in D1
   await beat(env, itemId, s);
   const t = now();
   const xml = typeof body.xml === 'string' && body.xml.trimStart().startsWith('<') ? body.xml : null;

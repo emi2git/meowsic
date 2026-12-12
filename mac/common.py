@@ -175,8 +175,16 @@ class HTTPError(Exception):
         self.status, self.body = status, body
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: it could move the request (with the bearer token and the Access client secret) to
+    another host or to plain http. Any 3xx is an error for the caller."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Client:
-    """The `/api/mac/*` contract over HTTPS: Bearer token + Access service token headers, JSON in and out."""
+    """The `/api/mac/*` contract over HTTPS: Bearer token + Access service token headers, JSON in and out.
+    Redirects are never followed (any 3xx → HTTPError), so the credentials only ever go to base_url."""
 
     def __init__(self, base_url: str, token: str, access_id: str | None = None, access_secret: str | None = None,
                  timeout=60, ca: str | None = None):
@@ -187,6 +195,7 @@ class Client:
             self.headers['CF-Access-Client-Secret'] = access_secret
         self.timeout = timeout
         self.ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+        self.opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=self.ctx))
 
     def url(self, path: str) -> str:
         return self.base + path
@@ -199,9 +208,12 @@ class Client:
         if ctype: h['Content-Type'] = ctype
         req = urllib.request.Request(self.url(path), data=data, method=method, headers=h)
         try:
-            r = urllib.request.urlopen(req, timeout=timeout or self.timeout, context=self.ctx)
+            r = self.opener.open(req, timeout=timeout or self.timeout)
         except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400: raise HTTPError(e.code, 'redirect refused (credentials are never sent elsewhere)')
             raise HTTPError(e.code, e.read(2000).decode('utf-8', 'replace'))
+        if 300 <= r.status < 400:
+            r.close(); raise HTTPError(r.status, 'redirect refused')
         return r.status, r.headers, r
 
     def json(self, method, path, body=None, timeout=None):

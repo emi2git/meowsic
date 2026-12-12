@@ -38,6 +38,7 @@ export async function call(path, o = {}) {
     headers.set('Cf-Access-Jwt-Assertion', tok);
   }
   if (o.device) headers.append('Cookie', `mz_device=${o.device}`);
+  if (o.origin !== null && !headers.has('origin')) headers.set('Origin', o.origin || `http://${o.host || 'localhost'}`); // the app's own page
   if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip', o.ip || '203.0.113.7');
   let body = o.body;
   if (body !== undefined && !(typeof body === 'string' || body instanceof FormData || body instanceof Uint8Array || body instanceof ArrayBuffer || body instanceof Blob)) {
@@ -51,8 +52,20 @@ export const DEV = (n) => n.toString(16).padStart(32, '0');
 
 export const MAC_TOKEN = env.TEST_MAC_TOKEN; // fresh per run (vitest.config.js)
 export const BACKUP_TOKEN = env.TEST_BACKUP_TOKEN;
-export function mac(path, o = {}) {
-  return call(path, { ...o, as: null, headers: { Authorization: `Bearer ${o.token ?? MAC_TOKEN}`, ...(o.headers || {}) } });
+// like the helper: the lease from each claim goes with every later call about that job (X-Lease-Id)
+const leases = new Map(); // job id → lease; input key → lease
+export async function mac(path, o = {}) {
+  const headers = { Authorization: `Bearer ${o.token ?? MAC_TOKEN}`, ...(o.headers || {}) };
+  const jm = /^\/api\/mac\/jobs\/([^/]+)\/(?!claim)/.exec(path), fm = /^\/api\/mac\/files\/(.+)$/.exec(path);
+  const known = jm ? leases.get(jm[1]) : fm ? leases.get(decodeURIComponent(fm[1])) : null;
+  if (known && !Object.keys(headers).some((k) => k.toLowerCase() === 'x-lease-id')) headers['X-Lease-Id'] = known;
+  const r = await call(path, { ...o, as: null, headers });
+  if (path === '/api/mac/jobs/claim' && r.status === 200) {
+    const b = await r.clone().json();
+    leases.set(b.job.id, b.job.lease);
+    for (const i of b.job.inputs || []) leases.set(i.key, b.job.lease);
+  }
+  return r;
 }
 
 export const XML = (title = 'Test tune', notes = 'C') => `<?xml version="1.0" encoding="UTF-8"?>

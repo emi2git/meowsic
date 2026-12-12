@@ -4,6 +4,7 @@
 import { HttpError, json, now, readJson, uid, LIMITS } from './http.js';
 import { recordUndo, fieldsStep, editTitle, editDetail } from './undo.js';
 import { checkLock, EDIT_HEADER } from './editsafe.js';
+import { QUOTA, tooBig } from './quota.js';
 
 export const ITEM_COLS = {
   title: 'title', artist: 'artist', album: 'album', createdAt: 'created_at', updatedAt: 'updated_at', deletedAt: 'deleted_at',
@@ -309,6 +310,7 @@ export async function deletePrefix(env, prefix) {
 export async function setVersions(request, env) {
   const body = await readJson(request);
   const v = checkVersion('sheet', body.version);
+  for (const id of idsOf(body)) await checkLock(env, id, request.headers.get(EDIT_HEADER)); // 423 while it is being edited (F10)
   const done = [], steps = [];
   let skipped = 0;
   for (const id of idsOf(body)) {
@@ -385,6 +387,7 @@ export async function setTags(request, env) {
   const add = (body.add || []).map((t) => String(t).trim().slice(0, 100)).filter(Boolean);
   const remove = (body.remove || []).map(String);
   const ids = idsOf(body);
+  for (const i of ids) await checkLock(env, i, request.headers.get(EDIT_HEADER)); // 423 while it is being edited (F10)
   const before = await tagsNow(env, ids);
   const st = add.map((t) => env.DB.prepare('INSERT OR IGNORE INTO tag(name) VALUES (?)').bind(t));
   for (const i of ids) {
@@ -422,10 +425,15 @@ export async function getStrokes(env, id, page) {
 }
 export async function putStrokes(request, env, id, page) {
   await mustItem(env, id);
-  const body = await readJson(request, 2 * 1024 * 1024);
+  page = String(page);
+  if (!/^[0-9]{1,4}$/.test(page) || Number(page) > QUOTA.inkPages) throw new HttpError(400, 'Bad page'); // F6: no free-form keys
+  const body = await readJson(request, QUOTA.inkPage);
   if (!Array.isArray(body)) throw new HttpError(400, 'A JSON list of strokes is required');
-  if (String(page).length > 40) throw new HttpError(400, 'Bad page');
-  await env.DB.prepare('INSERT OR REPLACE INTO annotation(item_id, page, strokes) VALUES (?,?,?)').bind(id, String(page), JSON.stringify(body)).run();
+  const text = JSON.stringify(body);
+  if (text.length > QUOTA.inkPage) throw tooBig('The ink on this page', QUOTA.inkPage);
+  const other = (await env.DB.prepare('SELECT COALESCE(SUM(LENGTH(strokes)), 0) AS n FROM annotation WHERE item_id=? AND page<>?').bind(id, page).first()).n;
+  if (other + text.length > QUOTA.inkItem) throw tooBig('The ink on this item', QUOTA.inkItem);
+  await env.DB.prepare('INSERT OR REPLACE INTO annotation(item_id, page, strokes) VALUES (?,?,?)').bind(id, page, text).run();
   return json({ ok: true });
 }
 
@@ -436,10 +444,20 @@ export async function getSettings(env) {
 }
 export async function putSettings(request, env) {
   const body = await readJson(request);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'A JSON object of settings is required');
   const st = [];
-  for (const [k, v] of Object.entries(body).slice(0, 100)) {
-    st.push(v === null ? env.DB.prepare('DELETE FROM setting WHERE key=?').bind(k) : env.DB.prepare('INSERT OR REPLACE INTO setting VALUES (?,?)').bind(k, JSON.stringify(v)));
+  let added = 0;
+  const keys = Object.keys(body).slice(0, 100);
+  for (const k of keys) {
+    const v = body[k];
+    if (!/^[A-Za-z0-9_.:-]{1,100}$/.test(k)) throw new HttpError(400, 'Bad setting name');
+    const val = JSON.stringify(v);
+    if (v !== null && val.length > QUOTA.setting) throw tooBig(`The setting ${k}`, QUOTA.setting); // F6
+    if (v !== null) added += val.length;
+    st.push(v === null ? env.DB.prepare('DELETE FROM setting WHERE key=?').bind(k) : env.DB.prepare('INSERT OR REPLACE INTO setting VALUES (?,?)').bind(k, val));
   }
+  const cur = await env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(value)), 0) AS b FROM setting WHERE key NOT IN (${keys.map(() => '?').join(',') || "''"})`).bind(...keys).first();
+  if (cur.n + keys.length > QUOTA.settingKeys || cur.b + added > QUOTA.settingsTotal) throw tooBig('All settings together', QUOTA.settingsTotal);
   if (st.length) await env.DB.batch(st);
   return getSettings(env);
 }

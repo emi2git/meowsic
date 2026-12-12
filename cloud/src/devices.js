@@ -1,7 +1,7 @@
 // Devices, visit log and the new-device alert.
-// A device = a random id in the HttpOnly Secure SameSite=Lax cookie `mz_device`, per browser. Each signed-in
-// request (pages + /api) updates that device's row (last seen, IP, city, request count) and the visit log (one row
-// per 30 minutes of use, kept 90 days). A device never seen before for that user emails the admin once (rate
+// A device = a random id in the HttpOnly Secure SameSite=Lax cookie `mz_device`, per browser. Signed-in requests
+// update that device's row (last seen, IP, city, request count) and the visit log (kept 90 days) at most once an hour,
+// API GETs never (D1 write budget). A device never seen before for that user emails the admin once (rate
 // limited) with a link to revoke it; a revoked device gets 403 on every request.
 import { HttpError, randomId, where } from './http.js';
 import { sendAdminMail } from './email.js';
@@ -43,7 +43,10 @@ export const deviceCookie = (id) => `${COOKIE}=${id}; Path=/; Max-Age=34560000; 
  * Track one signed-in request. Returns {id, setCookie?}. Throws 403 when the device was revoked.
  * Writes that need not hold the reply go through ctx.waitUntil.
  */
-export async function track(request, env, ctx, user) {
+// D1 writes per device are capped (F2: the free plan has 100 k writes a day): last seen / visit log at most once an
+// hour per device, and never for API GETs (the app polls).
+const WRITE_EVERY_MS = 3600_000;
+export async function track(request, env, ctx, user, { quiet = false } = {}) {
   let id = readDeviceCookie(request);
   let setCookie = null;
   if (!id) { id = randomId(16); setCookie = deviceCookie(id); }
@@ -52,7 +55,7 @@ export async function track(request, env, ctx, user) {
   const ua = (request.headers.get('user-agent') || '').slice(0, 300);
   const { kind, browser } = parseUA(ua);
   const path = new URL(request.url).pathname.slice(0, 120);
-  const row = await env.DB.prepare('SELECT revoked_at, first_seen FROM devices WHERE id=? AND email=?').bind(id, user.email).first();
+  const row = await env.DB.prepare('SELECT revoked_at, first_seen, last_seen FROM devices WHERE id=? AND email=?').bind(id, user.email).first();
   if (row?.revoked_at) throw new HttpError(403, 'This device was signed out by the admin. Ask the admin to let it in again.', { auth: 'device-revoked' });
   const visit = async () => {
     const up = await env.DB.prepare('UPDATE visits SET last=?1, requests=requests+1 WHERE id=(SELECT id FROM visits WHERE device_id=?2 AND email=?3 AND last>?4 ORDER BY id DESC LIMIT 1)')
@@ -67,7 +70,7 @@ export async function track(request, env, ctx, user) {
       VALUES (?,?,?,?,1,?,?,?,?,?,?) ON CONFLICT(id, email) DO NOTHING`).bind(id, user.email, t, t, kind, browser, ua, w.ip, w.country, w.city).run();
     await visit();
     if (ins.meta.changes) await alertNewDevice(request, env, user, { id, kind, browser, ua, ...w, t });
-  } else {
+  } else if (!quiet && !(row.last_seen > t - WRITE_EVERY_MS)) {
     ctx.waitUntil(Promise.all([
       env.DB.prepare('UPDATE devices SET last_seen=?, requests=requests+1, ip=?, country=?, city=?, ua=?, kind=?, browser=? WHERE id=? AND email=?')
         .bind(t, w.ip, w.country, w.city, ua, kind, browser, id, user.email).run(),
@@ -79,7 +82,15 @@ export async function track(request, env, ctx, user) {
 
 async function alertNewDevice(request, env, user, d) {
   // at most 5 alerts per user per hour and 20 in all per hour (a browser that drops cookies can't flood the inbox)
-  if (!(await hit(env, `alert:user:${user.email}`, 5, 3600_000)) || !(await hit(env, 'alert:all', 20, 3600_000))) return;
+  if (!(await hit(env, `alert:user:${user.email}`, 5, 3600_000)) || !(await hit(env, 'alert:all', 20, 3600_000))) {
+    // F4: say that alerts were held back (one note per user per hour, kept in /admin/mail, not mailed)
+    if (await hit(env, `alert:held:${user.email}`, 1, 3600_000)) {
+      await env.DB.prepare("INSERT INTO email_log(at, kind, subject, body) VALUES (?, 'new-device-held', ?, ?)").bind(Date.now(),
+        `Meowsic: more new devices for ${user.email}: alerts held back for this hour`,
+        `More new devices than the alert limit (5 per user, 20 in all per hour) signed in for ${user.email}. Their alerts were not sent. See /admin/devices; to lock someone out revoke the user.`).run();
+    }
+    return;
+  }
   const origin = new URL(request.url).origin;
   const place = [d.city, d.country].filter(Boolean).join(', ') || 'unknown place';
   const subject = `Meowsic: new device for ${user.email} (${d.kind}, ${place})`;

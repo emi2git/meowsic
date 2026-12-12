@@ -77,7 +77,7 @@ export async function putMusicXml(request, env, id) {
   const name = it.musicxml || `${id}.musicxml`;
   const cur = await env.FILES.get(itemKey(id, name));
   const tags = etagList(ifMatch);
-  if (cur ? !(tags.includes('*') || tags.includes(cur.etag)) : !tags.includes('*')) {
+  if (cur ? !tags.includes(cur.etag) : !tags.includes('*')) { // 'If-Match: *' only creates (F10): it never overwrites a score
     throw new HttpError(412, 'The score was changed by someone else since you opened it. Nothing was saved: reload it (your edits are kept in the draft).', { etag: cur?.httpEtag || null });
   }
   const curText = cur ? await cur.text() : null;

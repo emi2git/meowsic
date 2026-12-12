@@ -77,12 +77,20 @@ describe('devices and the new-device alert', () => {
     expect((await call('/css/app.css', { as: null })).status).toBe(401);
   });
 
-  it('the visit log keeps one row per 30 minutes of use; cron prunes rows over 90 days', async () => {
+  it('D1 writes per device are capped (F2): API GETs write nothing, pages at most once an hour; cron prunes visits over 90 days', async () => {
     await addUser('dev5@example.com');
-    for (let i = 0; i < 3; i++) await call('/api/health', { as: 'dev5@example.com', device: DEV(55) });
+    await call('/api/health', { as: 'dev5@example.com', device: DEV(55) }); // first sight: the device row + one visit
+    const writes = async () => (await env.DB.prepare('SELECT requests, last_seen FROM devices WHERE id=?').bind(DEV(55)).first());
+    const first = await writes();
+    for (let i = 0; i < 5; i++) await call('/api/health', { as: 'dev5@example.com', device: DEV(55) });
+    for (let i = 0; i < 3; i++) await call('/', { as: 'dev5@example.com', device: DEV(55), headers: { Accept: 'text/html' } });
+    expect(await writes()).toEqual(first); // within the hour: nothing written
+    await env.DB.prepare('UPDATE devices SET last_seen=last_seen-3700000 WHERE id=?').bind(DEV(55)).run();
+    await call('/', { as: 'dev5@example.com', device: DEV(55), headers: { Accept: 'text/html' } });
+    await new Promise((r) => setTimeout(r, 50)); // waitUntil
+    expect((await writes()).requests).toBe(first.requests + 1);
     const v = await env.DB.prepare('SELECT requests FROM visits WHERE email=? AND device_id=?').bind('dev5@example.com', DEV(55)).all();
     expect(v.results.length).toBe(1);
-    expect(v.results[0].requests).toBe(3);
     await env.DB.prepare("INSERT INTO visits(email, device_id, started, last, requests) VALUES ('old@example.com', 'x', 1, 1, 1)").run();
     const { daily } = await import('../src/index.js');
     await daily(env);
