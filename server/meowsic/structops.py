@@ -27,7 +27,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
 try:
-    from fastapi import HTTPException
+    from .errors import HTTPException
 except ImportError:  # sing/sing.py reads scores (singscore -> unroll) in SoulX-Singer's venv, which has no fastapi
     class HTTPException(Exception):
         def __init__(self, status_code, detail=''):

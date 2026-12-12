@@ -30,6 +30,7 @@ E2E = dev.REPO / 'tests' / 'e2e'
 
 # suite -> how it runs. 'preview' = serve.py (sample data, ?preview=1); 'server' = a fresh temp server;
 # 'restart' = the test stops / starts the server itself (gets SERVER = the shell command); env = extra env.
+# 'self' (below): no server from here.
 SUITES = {
     'flows': 'preview', 'keycolumn': 'preview', 'libfit': 'preview', 'playback': 'preview', 'scorezoom': 'preview', 'topcast': 'preview',
     'touchseek': 'preview', 'betakeyboard': 'preview', 'macnoswipe': 'preview', 'sheetfit': 'preview',
@@ -43,7 +44,11 @@ SUITES = {
     'verified': 'server', 'voice': 'server', 'pianodefault': 'server', 'unsavedreload': 'server',
     'omr': 'server', 'printscore': 'server',
     'offline': 'restart', 'storage': 'restart', 'swupdate': 'restart', 'editsafe': 'restart',
+    'engineedit': 'self', 'engineparity': 'self',
 }
+# 'self' = the suite needs no Meowsic server (engineedit starts its own cloud-store stub, tests/engine/stub.mjs);
+# a suite whose script is not tests/e2e/<name>.mjs:
+SCRIPT = {'engineparity': '../engine/parity.mjs'}
 # not run here: reallib (read-only look at the LIVE library), renderall (every score of a library: point BASE at a
 # copy), shots (screenshots for a human to look at).
 OK_RX = re.compile(r'(\d+)\s+passed,\s+(\d+)\s+failed')
@@ -63,7 +68,8 @@ def run_suite(name, out_dir, timeout):
     env = {**os.environ, 'SHOTS': str(shots), 'OUT': str(shots)}
     procs = []
     try:
-        if kind == 'preview':
+        if kind == 'self': pass
+        elif kind == 'preview':
             pv = dev.preview(log_dir=out_dir); procs.append(pv)
             env.update(PREVIEW=pv.url.rstrip('/'), PORT=str(pv.port), BASE=pv.url.rstrip('/') if name != 'textinput' else '')
         else:
@@ -86,7 +92,7 @@ def run_suite(name, out_dir, timeout):
                 procs.append(dev.server(data, port, log_dir=out_dir, env=senv))
         with open(log, 'w') as f:
             try:
-                r = subprocess.run(['node', f'{name}.mjs'], cwd=E2E, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout)
+                r = subprocess.run(['node', SCRIPT.get(name, f'{name}.mjs')], cwd=E2E, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout)
                 code = r.returncode
             except subprocess.TimeoutExpired:
                 code = 'timeout'
@@ -166,6 +172,7 @@ def main():
 MAIN = ['flows', 'keycolumn', 'libfit', 'macnoswipe', 'sheetfit', 'playback', 'scorezoom', 'topcast', 'touchseek', 'betakeyboard',
         'activities', 'chordplay', 'chordwindow', 'hands', 'pianodefault', 'tempo', 'tempochange', 'addmusic', 'booksplit', 'completeinfo', 'cuedrag', 'dailycleanup', 'dragnote', 'editnotes', 'vocalpart', 'note32', 'evenout', 'ottava', 'editperf', 'feedback', 'failedjobs', 'jobs', 'langtoggle',
         'lyricmode', 'manage', 'menus', 'midiedit', 'organizepages', 'photoimport', 'cropback', 'quickfeedback', 'renameopen',
-        'swipeclose', 'textinput', 'verified', 'kidsheads', 'unsavedreload', 'offline', 'storage', 'swupdate', 'editsafe']
+        'swipeclose', 'textinput', 'verified', 'kidsheads', 'unsavedreload', 'offline', 'storage', 'swupdate', 'editsafe',
+        'engineparity', 'engineedit']
 if __name__ == '__main__':
     sys.exit(main())

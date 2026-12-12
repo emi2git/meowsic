@@ -14,7 +14,7 @@ import copy
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 
 def _fifths(part):

@@ -18,7 +18,7 @@ left hand" — the left hand written from the chord names. staffmove.edit_ex han
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 from . import chordname
 

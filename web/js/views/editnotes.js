@@ -38,7 +38,8 @@
 // the score against other API writes (423). Previews replay on the score as it opened (sha); a Save after another
 // client changed the score merges onto it (or keeps the full edit as "<title> (my edits)"), never a dead end.
 import { iconOn, toast, sheet as modal, confirmSheet, menu } from '../ui.js';
-import { store, setEditSession } from '../store.js';
+import { store, setEditSession, engineMode } from '../store.js';
+import { handles, localPost } from '../engine/editlocal.js';
 import { go } from '../app.js';
 import { isTouch } from '../device.js';
 import { barFixSheet, fixBarOp } from '../incomplete.js';
@@ -49,8 +50,11 @@ import { noteIcon, DOT_IC, EVEN_IC } from '../notevalue.js';
 import { handsHtml, handsClick } from '../hands.js';
 import { newSession, findDraft, dropDrafts, dropLocal, editGuard, saveNote } from '../editdraft.js';
 
-let EDIT_SESSION = null; // the open editor's session (editdraft.js): its own writes pass the Mac's lock
-export const post = (path, body) => fetch('/api' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(EDIT_SESSION ? { 'X-Edit-Session': EDIT_SESSION } : {}) }, body: JSON.stringify(body) })
+let EDIT_SESSION = null, EDIT_ITEM = null; // the open editor's session (editdraft.js): its own writes pass the Mac's lock
+// engine mode 'browser' (the cloud store): preview / clip / save run in this browser (engine/editlocal.js, Pyodide);
+// 'mac': the Mac server answers them, as always
+export const post = (path, body, { item } = {}) => (engineMode() === 'browser' && handles(path) ? localPost(path, body, { session: EDIT_SESSION, item: item || EDIT_ITEM }) : macPost(path, body));
+const macPost = (path, body) => fetch('/api' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(EDIT_SESSION ? { 'X-Edit-Session': EDIT_SESSION } : {}) }, body: JSON.stringify(body) })
   .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : j.detail?.message || `Failed (${r.status})`); return j; });
 
 export const hasPiano = (xml) => /<staves>\s*[2-9]\s*<\/staves>/.test(xml || '');
@@ -87,6 +91,7 @@ export async function editNotes(view, it, host, opts = {}) {
   view.player?.pause();
   const url = `/items/${encodeURIComponent(it.id)}/editnotes`;
   let base;
+  EDIT_ITEM = it;
   try { base = await post(`${url}/preview`, { ops: [] }); } catch (e) { toast(e.message); opts.onDone?.(null); return; }
   // unsaved edits of this score from before (a reload, a crash, the Mac restarted, another device): offer them back
   let session = newSession(), restored = null;

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Pack the pure score modules (server/meowsic, engine.ENGINE_MODULES) for the browser engine (web/js/engine/):
+writes web/js/engine/meowsic-py.json = {version, files: {"meowsic/<name>.py": source}}. Run it after changing any of
+those modules (server/tests/test_engine.py fails while the pack is out of date). Also vendors Pyodide:
+
+  scripts/engine-pack                 the Python pack only
+  scripts/engine-pack --pyodide DIR   also copy the needed Pyodide files from DIR (an unpacked npm `pyodide` package,
+                                      e.g. `npm pack pyodide@0.27.7 && tar xzf pyodide-0.27.7.tgz` → DIR=package)
+                                      into web/vendor/pyodide/
+"""
+import ast
+import hashlib
+import json
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / 'server' / 'meowsic'
+OUT = ROOT / 'web' / 'js' / 'engine' / 'meowsic-py.json'
+VENDOR = ROOT / 'web' / 'vendor' / 'pyodide'
+PYODIDE_FILES = ('pyodide.mjs', 'pyodide.asm.js', 'pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json', 'package.json')
+
+
+def modules():
+    tree = ast.parse((SRC / 'engine.py').read_text(encoding='utf-8'))
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'ENGINE_MODULES' for t in n.targets):
+            return ast.literal_eval(n.value)
+    raise SystemExit('engine.py: no ENGINE_MODULES')
+
+
+def pack():
+    files = {f'meowsic/{m}.py': (SRC / f'{m}.py').read_text(encoding='utf-8') for m in modules()}
+    ver = hashlib.sha1(json.dumps(files, sort_keys=True).encode('utf-8')).hexdigest()[:12]
+    return {'version': ver, 'files': files}
+
+
+def main():
+    data = pack()
+    OUT.write_text(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8')
+    print(f'{OUT.relative_to(ROOT)}: {len(data["files"])} modules, version {data["version"]}, {OUT.stat().st_size // 1024} KB')
+    if '--pyodide' in sys.argv:
+        src = Path(sys.argv[sys.argv.index('--pyodide') + 1])
+        VENDOR.mkdir(parents=True, exist_ok=True)
+        for f in PYODIDE_FILES: shutil.copyfile(src / f, VENDOR / f)
+        print(f'{VENDOR.relative_to(ROOT)}: {sum((VENDOR / f).stat().st_size for f in PYODIDE_FILES) // 1024} KB')
+
+
+if __name__ == '__main__':
+    main()

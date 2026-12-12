@@ -42,6 +42,34 @@ FastAPI server (server/meowsic, Python 3.12) ── SQLite ~/Documents/Meowsic/m
   names as piano chords: `musicxml.js xmlInfo` reads them, `chordplay.js` voices them (its grammar mirrors `chordname.py`;
   `server/tests/test_chordplay.py` runs it in node against the Python) and `ScorePlayer` schedules them in the play order.
 
+## The browser engine (Cloudflare move, 2026-12)
+On the Cloudflare free plan a Worker gets ~10 ms CPU per request, so score editing runs in the browser: the SAME
+Python (no rewrite) in Pyodide.
+```
+editnotes.js post(path) ── engine mode 'mac' ────► Mac: editnotes_api.py ─► staffmove.preview_of / apply_ops / editmerge.rebase
+          └──────────── engine mode 'browser' ─► engine/editlocal.js ─► engine.js ─► Web Worker (worker.js + pyboot.js)
+                                                     │                         └─ Pyodide + meowsic-py.json ─► meowsic/engine.py call()
+                                                     └─ store: GET /api/items/{id}/musicxml (ETag), PUT (If-Match → 412 / 423),
+                                                        POST /api/items (new version, "(my edits)")
+```
+- Pure core: every op module is (MusicXML text, op) → (text, info) with no FastAPI, DB or files; the endpoints live in
+  `*_api.py` (`editnotes_api`, `lyrics_api`, `barcheck_api`, `simplepiano_api`) and call the same core, so the Mac
+  behaves as before. The ops raise `errors.HTTPException` (FastAPI's on the Mac, a stand-in in Pyodide).
+- `store.engineMode()`: 'browser' when the store's health says `{cloud: true}` (or `{engine: 'browser'}`), else 'mac';
+  `localStorage['meowsic-engine']` overrides it per device.
+- In the browser: the score as the editor opened it (the base the ops replay on) is kept per sha in IndexedDB
+  (`meowsic-engine-bases`, 30 days); drafts / the edit session lock are the same calls as before (editdraft.js).
+  Save = apply on the base, PUT with the base's ETag; 412 → `editmerge.rebase` onto the score now, PUT with its ETag;
+  edits that can't merge → the full edit as a new version "<title> (my edits)" (as on the Mac). The PUT carries
+  `X-Meowsic-What` (URI-encoded words for the Activities row).
+- Also exposed by the engine (not wired in the UI yet): lyrics by hand (`lyrics_melody` / `lyrics_apply`), Simple piano
+  without "main note only" (`simplepiano_preview`; main note needs music21, Mac-only), the ukulele panel's chords
+  (`score_chords`), Check bars' bar fix (`check_bar`).
+- Mac-only: anything with models or native tools (transcribe, OMR, sing, tag AI, lyrics from a sheet's OMR, Simple
+  piano's main note via music21, MIDI export, the arrangements in arrange.py).
+- Timings (M-series Mac): Pyodide cold start ~0.6 s + modules ~0.1 s (Chrome and Node); an edit on a 64-bar piano score
+  ~30–50 ms in the engine, ~110–140 ms in the editor incl. redraw. First download ~5.7 MB gzipped, then the SW cache.
+
 ## Changes, undo, clean-up
 - `undolog.record_undo(c, type, step, …)` writes an Activities row with the step needed to roll it back. Steps made within a
   short window can share one row. `POST /api/activity/{id}/undo` (`undo.py`) rolls back. Undo stays open for 24 h (`GRACE_MS`).

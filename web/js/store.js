@@ -24,9 +24,19 @@ const ls = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch 
 // a fetch that gives up after ms (AbortSignal.timeout is missing on older iOS)
 const timed = (url, ms, opts = {}) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t)); };
 // does the Mac answer? (never from the service worker's cache: sw.js leaves /api/health alone)
-let cloud = false; // the Mac's API served by the Cloudflare Worker (cloud/): health says {cloud: true}
+let health = {}; // the last /api/health answer (cloud: the Cloudflare Worker says {ok, cloud: true})
 async function ping() {
-  try { const h = await timed('/api/health', 4000, { cache: 'no-store' }); if (!h.ok) return false; const j = await h.json(); cloud = !!j.cloud; return !!j.ok; } catch { return false; }
+  try { const h = await timed('/api/health', 4000, { cache: 'no-store' }); if (!h.ok) return false; health = await h.json(); return !!health.ok; } catch { return false; }
+}
+// Where score edits run (Edit notes): 'mac' = the Mac server's /api/items/{id}/editnotes (as always), 'browser' = the
+// same Python in this browser (web/js/engine/, Pyodide), the store keeping only MusicXML (GET + ETag, PUT + If-Match).
+// The cloud store's health says {cloud: true} (or {engine: 'browser'}); localStorage meowsic-engine = 'browser' | 'mac'
+// overrides it on this device (tests, trying it out).
+export function engineMode() {
+  let o = null;
+  try { o = localStorage.getItem('meowsic-engine'); } catch {}
+  if (o === 'browser' || o === 'mac') return o;
+  return health.engine === 'browser' || health.cloud ? 'browser' : 'mac';
 }
 const connSubs = new Set();
 function setMode(m) { if (m === mode) return; mode = m; connSubs.forEach((f) => f(m)); if (m === 'offline') subs.forEach((f) => f()); }
@@ -275,7 +285,8 @@ export const store = {
 
   // where things come from
   get mode() { return mode; },
-  get cloud() { return cloud; },
+  get cloud() { return !!health.cloud; },
+  get engineMode() { return engineMode(); },
   get lastSync() { return lastSync; },
   get waiting() { return (ls.get(OUTBOX) || []).length; },
   thumbUrl(it, page = 1, w = 240) { return mode === 'server' && it.pageFiles?.length ? `/api/items/${encodeURIComponent(it.id)}/thumb/${page}?w=${w}&v=${it.updatedAt || 0}` : null; },

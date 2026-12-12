@@ -160,6 +160,9 @@ function withHeaders(res, csp, extra = {}) {
 async function asset(request, env) {
   const res = await env.ASSETS.fetch(request);
   const type = res.headers.get('content-type') || '';
+  // scripts get the app's policy too: a Web Worker (the Pyodide engine, web/js/engine/worker.js) runs under its own
+  // script's CSP and needs 'wasm-unsafe-eval'; other assets get the strict one
+  if (/javascript/.test(type)) return withHeaders(res, appCsp([]));
   if (!type.includes('text/html')) return withHeaders(res, CSP_JSON.replace("default-src 'none'", "default-src 'self'"));
   const html = await res.text();
   const hashes = await inlineHashes(html, res.headers.get('etag'));

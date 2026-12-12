@@ -136,6 +136,27 @@ async function main() {
   const acts = await A.page.evaluate(async () => (await (await fetch('/api/activity')).json()).filter((a) => a.type === 'edit-notes').length);
   check(acts === 1, 'the save is in Activities with an Undo');
 
+  // 3b. Edit notes runs in the browser engine (branch cloudflare-engine) and saves through the Worker (GET + ETag, PUT + If-Match)
+  const editPosts = [];
+  A.page.on('request', (r) => { if (/\/editnotes(\/preview|\/clip)?$/.test(r.url()) && r.method() === 'POST') editPosts.push(r.url()); });
+  check((await A.page.evaluate(async () => (await import('/js/store.js')).store.engineMode)) === 'browser', 'the cloud puts Edit notes in browser engine mode');
+  await A.page.click('#sc-edit');
+  const ready = await A.page.waitForFunction(() => window.__editNotes && !window.__editNotes.busy && window.__editNotes.notes?.length, { timeout: 90000 }).then(() => true).catch(() => false);
+  check(ready, 'Edit notes opens (Pyodide engine loads under the Worker CSP)');
+  if (ready) {
+    const ref = await A.page.evaluate(() => window.__editNotes.notes.find((n) => !n.rest).ref);
+    await A.page.evaluate((r) => window.__editNotes.run({ op: 'pitch', refs: [r], by: 1 }), ref);
+    await A.page.waitForFunction(() => !window.__editNotes.busy && window.__editNotes.step >= 1, { timeout: 30000 });
+    await A.page.click('.notes-panel [data-a="save"]'); await new Promise((r) => setTimeout(r, 300));
+    await A.page.evaluate(() => document.querySelector('.np-save [data-mode="this"]').click());
+    const closed = await A.page.waitForFunction(() => !document.querySelector('.notes-panel'), { timeout: 30000 }).then(() => true).catch(() => false);
+    const stored = await A.page.evaluate(async (id) => (await (await fetch(`/api/items/${id}/musicxml`)).text()), sc.id);
+    check(closed && stored.includes('<step>F</step>') && editPosts.length === 0, `the engine's edit is saved in R2 and no editnotes request reached the Worker (${editPosts.length})`);
+    const lock = await A.page.evaluate(async (id) => (await (await fetch(`/api/items/${id}/editsession`)).json()).active, sc.id);
+    check(!lock, 'the edit session ended after Save');
+  }
+  await shot(A.page, '3b-edited');
+
   // 4. device B (iPhone, a fresh browser = new device cookie) → one captured alert
   const before = sql("SELECT COUNT(*) AS n FROM email_log WHERE kind='new-device'")[0].n;
   const B = await open(IPHONE_UA);

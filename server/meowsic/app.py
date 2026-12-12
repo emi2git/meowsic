@@ -7,7 +7,7 @@ from fastapi import Body, Depends, FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import ai, backup, editsafe, barcheck, booksplit, chords, cleanup, dailycleanup, items, jobs, lyricsedit, organize, pages, photoimport, runners, scorechords, simplepiano, staffmove, titles, undo, versions, voice
+from . import ai, backup, editsafe, editnotes_api, barcheck_api, booksplit, chords, cleanup, dailycleanup, items, jobs, lyrics_api, organize, pages, photoimport, runners, scorechords, simplepiano_api, staffmove, titles, undo, versions, voice
 from .db import WEB_DIR, Config, connect, init_db, log_event
 from .items import conn
 from . import feedback  # Utilities → Feedback
@@ -54,7 +54,7 @@ def create_app(data=None, background=True) -> FastAPI:
     app.middleware('http')(livestate.activity_middleware)  # who asked what when (deploy quiet check)
     app.middleware('http')(failures.create_failures)  # a failed create request -> Developer → Failed jobs  # 423 while Edit notes is open on the item (editsafe.py)
 
-    for r in (editsafe.router, items.router, jobs.router, backup.router, chords.router, ai.router, cleanup.router, pages.router, booksplit.router, titles.router, versions.router, photoimport.router, undo.router, voice.router, lyricsedit.router, barcheck.router, simplepiano.router, scorechords.router, dailycleanup.router, organize.router, staffmove.router):
+    for r in (editsafe.router, items.router, jobs.router, backup.router, chords.router, ai.router, cleanup.router, pages.router, booksplit.router, titles.router, versions.router, photoimport.router, undo.router, voice.router, lyrics_api.router, barcheck_api.router, simplepiano_api.router, scorechords.router, dailycleanup.router, organize.router, editnotes_api.router):
         app.include_router(r)
     app.include_router(feedback.router)
     app.include_router(completeinfo.router)

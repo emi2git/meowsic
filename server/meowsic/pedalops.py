@@ -7,7 +7,7 @@ over, so it is one Edit notes step: preview, Save, Activities and the 24 h Undo.
 """
 import xml.etree.ElementTree as ET
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 OPS = ('unpedal',)
 SOUND_PEDALS = ('damper-pedal', 'soft-pedal', 'sostenuto-pedal')

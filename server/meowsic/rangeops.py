@@ -25,7 +25,7 @@ import copy
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 OPS = ('clear', 'paste', 'respell', 'accidental', 'courtesy')
 STEP = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}

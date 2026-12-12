@@ -656,3 +656,17 @@ def _apply(data, edits):
         last = max(last, e)
     out.append(data[last:])
     return b''.join(out)
+
+
+def chords_of(data: bytes) -> tuple[list[str], str]:
+    """A score's chords for the ukulele panel (scorechords.py): (names in order of first use, 'symbols' | 'notes' | 'none')."""
+    notes, bars, fifths, r = read_xml(data)
+    seen = []
+    if r.harmonies:
+        for h in r.harmonies:
+            if h[4] and h[4] not in seen and h[4] != 'N.C.': seen.append(h[4])
+        return seen, 'symbols'
+    if not notes: return [], 'none'
+    for c in find_chords(notes, bars, fifths):
+        if c.name and c.name not in seen: seen.append(c.name)
+    return seen, 'notes' if seen else 'none'

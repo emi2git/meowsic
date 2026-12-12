@@ -12,17 +12,7 @@ from .items import cfg, conn, item_dir, must_item
 router = APIRouter(prefix='/api')
 
 
-def chords_of(data: bytes) -> tuple[list[str], str]:
-    notes, bars, fifths, r = cf.read_xml(data)
-    seen = []
-    if r.harmonies:
-        for h in r.harmonies:
-            if h[4] and h[4] not in seen and h[4] != 'N.C.': seen.append(h[4])
-        return seen, 'symbols'
-    if not notes: return [], 'none'
-    for c in cf.find_chords(notes, bars, fifths):
-        if c.name and c.name not in seen: seen.append(c.name)
-    return seen, 'notes' if seen else 'none'
+chords_of = cf.chords_of  # pure, in chordfind.py (the browser engine runs it too)
 
 
 @router.get('/items/{item_id}/score-chords')

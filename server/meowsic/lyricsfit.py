@@ -24,7 +24,6 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
 
 STEP = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
 MELODY_NAMES = ('voice', 'melody', 'vocal', 'vocals', 'lead', 'soprano')
@@ -158,6 +157,7 @@ def _lyric_of(els):
 
 def _sub_matrix(S, T, shift, rate):
     """Score for pairing sheet note i with score note j (n × m)."""
+    import numpy as np  # here, not at the top: the browser engine imports this module without numpy
     sp = (np.array([s.midi for s in S]) + shift) % 12
     tp = np.array([t.midi for t in T]) % 12
     d = np.abs(sp[:, None] - tp[None, :])
@@ -180,6 +180,7 @@ def _dp(sub):
     are free; moving to another layer costs SWITCH (a key or tempo change in one of the two). Skipping notes costs
     either per note (GAP_*) or, for a long stretch (a section the recording leaves out, an interlude), once
     (JUMP_OPEN + JUMP_EXT per note). Returns (best score, [(i, j, layer)])."""
+    import numpy as np  # here, not at the top: the browser engine imports this module without numpy
     L, n, m = sub.shape
     ninf = -1e18
     H = np.zeros((L, m + 1))
@@ -240,6 +241,7 @@ def _dp(sub):
 def align(S: list[Note], T: list[Note]):
     """[(i, j, shift, rate)]: sheet note i ↔ score note j, the sheet transposed up `shift` semitones and
     `rate` times as long there."""
+    import numpy as np  # here, not at the top: the browser engine imports this module without numpy
     if not S or not T: return []
     layers = [(k, r) for k in SHIFTS for r in RATES]
     sub = np.stack([_sub_matrix(S, T, k, r) for k, r in layers])
