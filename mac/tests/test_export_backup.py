@@ -1,0 +1,254 @@
+"""The exporter on a library made by the real server (scripts/dev-server's meowsic_dev, temp data, synthetic songs),
+then the nightly backup of a fake Worker loaded with that export, and the restore (SQLite; local D1 when wrangler is here)."""
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import urllib.request
+import uuid
+from pathlib import Path
+
+import pytest
+
+import backup_cloud
+import cloud_schema as cs
+import export_to_cloud as ex
+from common import Fatal, LIVE_DATA
+from conftest import MAC, PY, REPO
+from test_helper import TINY, png_bytes
+
+
+def _post(url, body=None, files=None, fields=None):
+    if files is not None:
+        b = uuid.uuid4().hex
+        parts = []
+        for k, v in (fields or {}).items():
+            parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        for name, data, ctype in files:
+            parts.append(f'--{b}\r\nContent-Disposition: form-data; name="files"; filename="{name}"\r\nContent-Type: {ctype}\r\n\r\n'.encode() + data + b'\r\n')
+        data, ctype = b''.join(parts) + f'--{b}--\r\n'.encode(), f'multipart/form-data; boundary={b}'
+    else:
+        data, ctype = json.dumps(body).encode(), 'application/json'
+    req = urllib.request.Request(url, data=data, method='POST', headers={'Content-Type': ctype})
+    with urllib.request.urlopen(req, timeout=60) as r: return json.loads(r.read())
+
+
+@pytest.fixture(scope='module')
+def library(tmp_path_factory):
+    """A dev-server library with a chord chart, a score (+ a version), a 2-page sheet and one item in the Trash."""
+    import sys
+    sys.path.insert(0, str(REPO / 'scripts'))
+    import meowsic_dev as dev
+    data = tmp_path_factory.mktemp('lib') / 'Meowsic'
+    data.mkdir()
+    srv = dev.server(data)
+    try:
+        assert dev.wait_up(srv.url + 'api/health'), 'dev server did not start'
+        api = srv.url + 'api/'
+        _post(api + 'items', {'kind': 'chords', 'title': "Synthetic 'quote' song", 'text': '[C]la [G]la', 'source': 'pasted', 'tags': ['Test']})
+        m = _post(api + 'items', {'kind': 'score', 'title': 'Synthetic score', 'musicxmlText': TINY.decode(), 'tags': ['Test']})
+        _post(api + 'items', {'fromItemId': m['id'], 'musicxmlText': TINY.decode(), 'version': 'lead'})
+        page = png_bytes()
+        s = _post(api + 'sheets', files=[('a.png', page, 'image/png'), ('b.png', page + b'\x00', 'image/png')], fields={'title': 'Synthetic sheet'})
+        t = _post(api + 'items', {'kind': 'chords', 'title': 'Trashed', 'text': '[D]x', 'source': 'pasted'})
+        _post(api + 'items/trash', {'ids': [t['id']]})
+        assert len(s['item']['pageFiles']) == 2
+    finally:
+        srv.stop()
+    copy = data.parent / 'copy'
+    shutil.copytree(data, copy)  # the exporter reads a COPY, like the user's cutover step
+    return copy
+
+
+def test_refuses_the_live_library(tmp_path):
+    with pytest.raises(Fatal): ex.export(LIVE_DATA, tmp_path / 'o')
+    with pytest.raises(Fatal): ex.export(LIVE_DATA / 'items', tmp_path / 'o')
+    link = tmp_path / 'link'
+    link.symlink_to(LIVE_DATA)
+    with pytest.raises(Fatal): ex.export(link, tmp_path / 'o')
+    r = subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'export', '--data', str(LIVE_DATA), '--out', str(tmp_path / 'o')],
+                       capture_output=True, text=True)
+    assert r.returncode == 2 and 'live library' in r.stderr
+
+
+def test_export(library, tmp_path):
+    out = tmp_path / 'export'
+    r = subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'export', '--data', str(library), '--out', str(out)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    rep = json.loads((out / 'report.json').read_text())
+    assert rep['verify'] == {'ok': True, 'mismatch': [], 'foreignKeyErrors': 0}
+    assert rep['tables']['item']['rows'] == 5 and rep['tables']['sheet_page']['rows'] == 2 and rep['tables']['chord_chart']['rows'] == 2
+    assert 'edit_session' not in rep['tables'] and not rep['files']['missing'] and not rep['oversize']
+    man = json.loads((out / 'r2-manifest.json').read_text())
+    keys = {m['key'] for m in man}
+    assert sum(k.endswith('.png') for k in keys) == 2 and sum(k.endswith('.musicxml') for k in keys) == 2
+    assert all(k.startswith('items/') and '/.history/' not in k for k in keys)
+    for m in man:
+        assert hashlib.sha256((library / m['path']).read_bytes()).hexdigest() == m['sha256']
+    sql = (out / 'd1' / 'data-001.sql').read_text()
+    assert 'BEGIN' not in sql and "'Synthetic ''quote'' song'" in sql
+    assert json.loads((out / 'd1' / 'tables' / 'item.json').read_text())[0]['id']
+    # dry run: prints one wrangler command per file, runs nothing
+    d = subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'upload', '--out', str(out), '--bucket', 'meowsic-files'],
+                       capture_output=True, text=True, env={**os.environ, 'WRANGLER': '/nonexistent/wrangler'})
+    assert d.returncode == 0 and len(d.stdout.strip().splitlines()) == len(man)
+    assert all(' r2 object put ' in l and 'meowsic-files/items/' in l and l.rstrip().endswith('--local') for l in d.stdout.splitlines())
+    rr = subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'upload', '--out', str(out), '--bucket', 'b', '--apply'],
+                        capture_output=True, text=True)
+    assert rr.returncode == 2  # --apply needs --local or --remote
+
+
+def test_export_with_a_cloud_schema(library, tmp_path):
+    schema = tmp_path / '0001_init.sql'  # a cloud schema without play_session and without item.legacy_ref
+    text = cs.MAC_SCHEMA.read_text().replace('  legacy_ref  TEXT,', '')
+    text = text.replace('CREATE TABLE IF NOT EXISTS play_session', 'CREATE TABLE IF NOT EXISTS gone_play_session')
+    text = text.replace('ON play_session(', 'ON gone_play_session(')
+    schema.write_text(text)  # (tables made by modules, e.g. failure / feedback, are not in it: left out and reported)
+    rep = ex.export(library, tmp_path / 'o', [schema])
+    assert rep['verify']['ok'] and 'play_session' not in rep['tables'] and 'legacy_ref' not in rep['tables']['item']['columns']
+    assert any('play_session' in n for n in rep['notes']) and any('legacy_ref' in n for n in rep['notes'])
+
+
+def load_fake(fake, out: Path, library: Path):
+    """The fake Worker's D1 + R2 = the export (what the cutover makes)."""
+    fake.d1.executescript((out / 'd1' / 'mac-schema.sql').read_text())
+    rep = json.loads((out / 'report.json').read_text())
+    for f in rep['sqlFiles']: fake.d1.executescript((out / f).read_text())
+    fake.d1.commit()
+    for m in json.loads((out / 'r2-manifest.json').read_text()):
+        fake.put_r2(m['key'], (library / m['path']).read_bytes())
+
+
+def run_backup(env, dest, *extra):
+    return subprocess.run([str(PY), str(MAC / 'backup_cloud.py'), 'backup', '--dest', str(dest), *extra], env=env, capture_output=True, text=True)
+
+
+def test_backup_incremental_and_restore(fake, helper_env, library, tmp_path):
+    out = tmp_path / 'export'
+    assert ex.export(library, out)['verify']['ok']
+    load_fake(fake, out, library)
+    dest = tmp_path / 'synology'
+    r = run_backup(helper_env, dest)
+    assert r.returncode == 0, r.stderr
+    res = json.loads(r.stdout)
+    n_obj = len(fake.r2)
+    assert res['r2']['objects'] == n_obj and res['r2']['downloaded'] == n_obj and res['rows'] > 5
+    day = res['day']
+    # second run: nothing new; then one change, one new, one gone
+    assert json.loads(run_backup(helper_env, dest).stdout)['r2']['downloaded'] == 0
+    k_change, k_gone = sorted(fake.r2)[:2]
+    fake.put_r2(k_change, b'changed bytes')
+    fake.put_r2('items/m-new/new.musicxml', TINY)
+    del fake.r2[k_gone]
+    r3 = json.loads(run_backup(helper_env, dest).stdout)
+    assert r3['r2'] == {'objects': n_obj, 'downloaded': 2, 'bytes': len(b'changed bytes') + len(TINY), 'deleted': 1}
+    assert (dest / 'r2' / 'objects' / k_change).read_bytes() == b'changed bytes'
+    assert (dest / 'r2' / 'deleted' / day / k_gone).is_file() and not (dest / 'r2' / 'objects' / k_gone).exists()
+    # verify + a corrupted file is caught
+    v = subprocess.run([str(PY), str(MAC / 'backup_cloud.py'), 'verify', '--dest', str(dest)], env=helper_env, capture_output=True, text=True)
+    assert v.returncode == 0, v.stdout
+    (dest / 'r2' / 'objects' / k_change).write_bytes(b'rot')
+    v = subprocess.run([str(PY), str(MAC / 'backup_cloud.py'), 'verify', '--dest', str(dest)], env=helper_env, capture_output=True, text=True)
+    assert v.returncode == 1 and k_change in v.stdout
+    # restore into a fresh SQLite: every table matches the Mac library row for row
+    db = tmp_path / 'restored.db'
+    rr = subprocess.run([str(PY), str(MAC / 'backup_cloud.py'), 'restore', '--dest', str(dest), '--sqlite', str(db)],
+                        env=helper_env, capture_output=True, text=True)
+    assert rr.returncode == 0, rr.stdout + rr.stderr
+    src = sqlite3.connect(library / 'meowsic.db')
+    got = sqlite3.connect(db)
+    rep = json.loads((out / 'report.json').read_text())
+    for t, info in rep['tables'].items():
+        assert cs.table_digest(got, t, info['columns']) == (info['rows'], info['digest']), t
+    assert got.execute('PRAGMA foreign_key_check').fetchall() == []
+    src.close(); got.close()
+
+
+def test_backup_keeps_n_dumps_and_fails_loudly(fake, helper_env, tmp_path):
+    fake.d1.executescript('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t(v) VALUES (\'a\');')
+    dest = tmp_path / 'b'
+    for day in ('2026-01-01', '2026-01-02', '2026-01-03'):
+        (dest / 'd1' / day).mkdir(parents=True)
+        (dest / 'd1' / day / 'manifest.json').write_text('{}')
+    r = run_backup(helper_env, dest, '--keep', '2')
+    assert r.returncode == 0, r.stderr
+    days = sorted(p.name for p in (dest / 'd1').iterdir())
+    assert len(days) == 2 and days[0] == '2026-01-03'
+    bad = run_backup({**helper_env, 'MEOWSIC_BACKUP_TOKEN': 'nope'}, dest)
+    assert bad.returncode == 1 and 'HTTP 401' in (Path(os.environ['MEOWSIC_MAC_LOG_DIR']) / 'backup.log').read_text()
+    with pytest.raises(Fatal): backup_cloud.dest_dir(str(LIVE_DATA / 'backup'))
+
+
+def wrangler():
+    w = os.environ.get('WRANGLER')
+    if w and Path(w).exists(): return w
+    for p in sorted(Path.home().glob('.npm/_npx/*/node_modules/wrangler/package.json')):
+        if json.loads(p.read_text())['version'].startswith('4.'):
+            return str(p.parent.parent / '.bin' / 'wrangler')
+    return None
+
+
+@pytest.mark.skipif(not wrangler(), reason='wrangler 4 is not on this Mac (npx cache)')
+def test_restore_into_local_d1(fake, helper_env, library, tmp_path):
+    out = tmp_path / 'export'
+    ex.export(library, out)
+    load_fake(fake, out, library)
+    dest = tmp_path / 'b'
+    assert run_backup(helper_env, dest).returncode == 0
+    cfg = tmp_path / 'wrangler.toml'
+    cfg.write_text('name = "meowsic-restore-test"\ncompatibility_date = "2026-01-01"\n'
+                   '[[d1_databases]]\nbinding = "DB"\ndatabase_name = "meowsic-restore"\ndatabase_id = "00000000-0000-0000-0000-000000000000"\n')
+    r = subprocess.run([str(PY), str(MAC / 'backup_cloud.py'), 'restore', '--dest', str(dest), '--d1-local', 'meowsic-restore',
+                        '--config', str(cfg), '--persist-to', str(tmp_path / 'state')],
+                       env={**helper_env, 'WRANGLER': wrangler()}, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    res = json.loads(r.stdout)
+    rep = json.loads((out / 'report.json').read_text())
+    assert res['ok'] and all(res['restored'][t] == info['rows'] for t, info in rep['tables'].items())
+
+
+@pytest.mark.skipif(not wrangler(), reason='wrangler 4 is not on this Mac (npx cache)')
+def test_upload_apply_into_local_r2(library, tmp_path):
+    out = tmp_path / 'export'
+    ex.export(library, out)
+    cfg = tmp_path / 'wrangler.toml'
+    cfg.write_text('name = "t"\ncompatibility_date = "2026-01-01"\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "meowsic-files"\n')
+    env = {**os.environ, 'WRANGLER': wrangler(), 'WRANGLER_SEND_METRICS': 'false'}
+    r = subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'upload', '--out', str(out), '--bucket', 'meowsic-files', '--data', str(library),
+                        '--apply', '--local', '--config', str(cfg), '--persist-to', str(tmp_path / 'st')], env=env, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+    man = json.loads((out / 'r2-manifest.json').read_text())
+    assert json.loads(r.stdout)['uploaded'] == len(man)
+    m = next(x for x in man if x['key'].endswith('.png'))
+    g = subprocess.run([wrangler(), 'r2', 'object', 'get', f'meowsic-files/{m["key"]}', '--pipe', '--local', '--config', str(cfg),
+                        '--persist-to', str(tmp_path / 'st')], env=env, capture_output=True, timeout=120, cwd=tmp_path)
+    assert hashlib.sha256(g.stdout).hexdigest() == m['sha256']
+
+
+def cloud_migration(tmp_path):
+    """M-CF's D1 schema: $MEOWSIC_CLOUD_SCHEMA, else origin/cloudflare's cloud/migrations, else the meowsic-cf worktree."""
+    if os.environ.get('MEOWSIC_CLOUD_SCHEMA'): return [Path(p) for p in os.environ['MEOWSIC_CLOUD_SCHEMA'].split(':')]
+    r = subprocess.run(['git', '-C', str(REPO), 'ls-tree', '--name-only', 'origin/cloudflare', 'cloud/migrations/'], capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout.strip():
+        out = []
+        for n in sorted(r.stdout.split()):
+            p = tmp_path / Path(n).name
+            p.write_bytes(subprocess.run(['git', '-C', str(REPO), 'show', f'origin/cloudflare:{n}'], capture_output=True).stdout)
+            out.append(p)
+        return out
+    wt = REPO.parent / 'meowsic-cf' / 'cloud' / 'migrations'
+    return sorted(wt.glob('*.sql')) if wt.is_dir() else []
+
+
+def test_export_into_the_cloud_d1_schema(library, tmp_path):
+    mig = cloud_migration(tmp_path)
+    if not mig: pytest.skip('M-CF cloud/migrations not found yet')
+    rep = ex.export(library, tmp_path / 'o', mig)
+    assert rep['verify']['ok'], rep['verify']
+    assert rep['tables']['item']['rows'] == 5 and rep['tables']['item_file']['rows'] == rep['files']['count']
+    assert {'feedback', 'failure'} <= set(rep['tables']) or not any(t in ('feedback', 'failure') for t in rep['tables'])
+    man = json.loads((tmp_path / 'o' / 'r2-manifest.json').read_text())
+    assert all(m['key'] == f'items/{m["item"]}/{m["name"]}' for m in man)

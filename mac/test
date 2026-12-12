@@ -1,0 +1,8 @@
+#!/bin/zsh
+# Tests for mac/ (helper, exporter, backup) with a fake Worker on a free local port; temp folders only, cleaned up.
+#   mac/test            all       mac/test -k backup     some
+# The local D1 / R2 tests use wrangler 4 from the npx cache (or $WRANGLER) and are skipped without it.
+cd ${0:A:h:h} || exit 2
+bt=$(mktemp -d -t meowsic-mac-pytest)
+trap 'rm -rf $bt' EXIT
+server/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=$bt mac/tests "$@"

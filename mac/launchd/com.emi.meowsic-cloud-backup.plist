@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Meowsic cloud backup, 03:30 nightly (TEMPLATE: install only at the Cloudflare cutover, see mac/SETUP.md).
+     Pulls D1 tables + changed R2 files via the Worker's backup endpoints into "backupDir" of
+     ~/Library/Application Support/Meowsic/mac-cloud.json (a Synology Drive folder). Notifies on failure.
+     Install: cp mac/launchd/com.emi.meowsic-cloud-backup.plist ~/Library/LaunchAgents/ &&
+              launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.emi.meowsic-cloud-backup.plist
+     Run now: launchctl kickstart gui/$(id -u)/com.emi.meowsic-cloud-backup
+     Remove:  launchctl bootout gui/$(id -u)/com.emi.meowsic-cloud-backup -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.emi.meowsic-cloud-backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/<you>/git/apps/meowsic/server/.venv/bin/python</string>
+    <string>-I</string>
+    <string>/Users/<you>/git/apps/meowsic/mac/backup_cloud.py</string>
+    <string>backup</string>
+    <string>--keep</string>
+    <string>14</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>MEOWSIC_LOG_NO_STDERR</key><string>1</string>
+  </dict>
+  <key>WorkingDirectory</key><string>/Users/<you></string>
+  <key>StandardOutPath</key><string>/Users/<you>/Library/Logs/Meowsic/backup.launchd.log</string>
+  <key>StandardErrorPath</key><string>/Users/<you>/Library/Logs/Meowsic/backup.launchd.log</string>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>
