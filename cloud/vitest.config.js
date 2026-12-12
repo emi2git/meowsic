@@ -18,7 +18,7 @@ export default defineConfig(async () => {
       wrangler: { configPath: './wrangler.toml', environment: 'dev' },
       miniflare: { bindings: { TEST_MIGRATIONS: migrations, DEV_JWKS: JSON.stringify({ keys: [pub] }), TEST_PRIVATE_JWK: JSON.stringify(priv),
         OWNER_EMAIL: 'admin@example.com', ADMIN_EMAIL: 'admin@example.com',
-        TEST_MAC_TOKEN: macToken, TEST_BACKUP_TOKEN: backupToken, MAC_HELPER_TOKEN_SHA256: sha(macToken), MAC_BACKUP_TOKEN_SHA256: sha(backupToken) } },
+        TEST_MAC_TOKEN: macToken, TEST_BACKUP_TOKEN: backupToken, MAC_HELPER_TOKEN_SHA256: sha(macToken), MAC_BACKUP_TOKEN_SHA256: sha(backupToken), APPROVAL_SECRET: randomBytes(32).toString('hex') } },
     })],
     test: { setupFiles: ['./test/setup.js'], include: ['test/**/*.test.js'], testTimeout: 20000 },
   };

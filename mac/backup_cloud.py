@@ -14,7 +14,9 @@ no Cloudflare API token lives on the Mac, only the backup token + Access service
   GET /api/mac/backup/r2?cursor=                   {objects: [{key, size, etag, uploaded}], cursor, truncated}
   GET /api/mac/backup/r2/<key>                     the bytes
 Layout in DEST:
-  d1/<YYYY-MM-DD>/tables.json, <table>.jsonl, manifest.json (sha256 per file + rows per table); the last --keep days kept
+  d1/<YYYY-MM-DD>/tables.json, <table>.jsonl, manifest.json (sha256 per file + rows per table); the last --keep days kept.
+  d1_migrations is one of the tables: a restored D1 knows which migrations it has, so `wrangler d1 migrations apply`
+  afterwards applies only newer ones (without it, it would re-run 0001… and fail on an ALTER TABLE).
   r2/objects/<key>, r2/index.json (size / etag / sha256 per key); objects gone from R2 move to r2/deleted/<day>/<key>
   last-run.json; incremental: an R2 object is downloaded again only when its size or etag changed.
 Settings: --dest, else env MEOWSIC_BACKUP_DIR, else "backupDir" in ~/Library/Application Support/Meowsic/mac-cloud.json.
@@ -302,7 +304,11 @@ def restore(dest: Path, day=None, sqlite_out=None, d1_name=None, config=None, pe
         else:
             raise Fatal('say where to restore: --sqlite OUT.db or --d1-local NAME --config wrangler.toml')
     ok = got == counts
-    return {'ok': ok, 'dump': dump.name, 'rows': counts, 'restored': got}
+    res = {'ok': ok, 'dump': dump.name, 'rows': counts, 'restored': got}
+    if 'd1_migrations' not in counts:  # a dump from before d1_migrations was backed up
+        res['warning'] = ('this dump has no d1_migrations table: before `wrangler d1 migrations apply` on the restored D1, '
+                          'create d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL) and insert one row per migration file its schema already has')
+    return res
 
 
 def main(argv=None):

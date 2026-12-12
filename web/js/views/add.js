@@ -171,12 +171,15 @@ async function uploadSheets(main, groups) {
   for (const [i, g] of groups.entries()) {
     btn.textContent = `Adding ${i + 1} of ${groups.length}…`;
     const fd = new FormData();
+    const files = g.pages.filter((p) => p.file).map((p) => p.file);
     for (const p of g.pages) if (p.file) fd.append('files', p.file, p.name);
     fd.append('title', g.title.trim() || 'Untitled');
     fd.append('tags', JSON.stringify(g.tags));
     fd.append('last_modified', JSON.stringify(g.pages.filter((p) => p.file).map((p) => p.file.lastModified)));
     try {
-      const r = await fetch('/api/sheets', { method: 'POST', body: fd });
+      // the cloud: each page's SHA-256 from the browser (R2 checks it; the Worker can't hash pages over 2 MB)
+      const headers = store.cloud ? await (await import('../sha256.js')).filesShaHeaders(files) : {};
+      const r = await fetch('/api/sheets', { method: 'POST', body: fd, headers });
       const body = await r.json();
       if (!r.ok) throw new Error(body.detail || 'Upload failed');
       store.putItem(body.item);
@@ -238,8 +241,10 @@ export function addChordsView(main) {
       const lang = chordState.src === 'auto' ? 'auto' : chordState.src;
       let res;
       if (store.cloud) { // the cloud: a 'chords' job the Mac runs (only on Search / Enter, not per key)
-        try { res = await macJob({ kind: 'chords', op: 'search', q: chordState.q.trim(), lang }, (j) => { if (n === searching) $('#cs-results', main).innerHTML = `<li class="muted pad">${esc(jobNote(j))}</li>`; }); }
-        catch (e) { if (n === searching) $('#cs-results', main).innerHTML = `<li class="muted pad">${esc(e.message)}</li>`; return; }
+        const out = $('#cs-results', main), stop = new AbortController();  // stops polling when this screen is gone
+        const say = (t) => { if (!out.isConnected) stop.abort(); else if (n === searching) out.innerHTML = `<li class="muted pad">${esc(t)}</li>`; };
+        try { res = await macJob({ kind: 'chords', op: 'search', q: chordState.q.trim(), lang }, (j) => say(jobNote(j)), { signal: stop.signal }); }
+        catch (e) { say(e.message); return; }
       } else res = await store.api('GET', `/chords/search?q=${encodeURIComponent(chordState.q)}&lang=${lang}`, undefined, { queue: false });
       if (n !== searching) return;
       all = (res?.results || []).map((c) => ({ ...c, key: c.key || '' }));

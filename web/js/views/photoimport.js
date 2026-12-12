@@ -460,7 +460,8 @@ function cloudPhotos(main, opts) {
     btn.disabled = true;
     try {
       const { macJob, jobNote } = await import('../macjob.js');
-      const res = await macJob({ kind: 'photos', album }, (j) => { if (alive) msg.textContent = jobNote(j); });
+      const stop = new AbortController();
+      const res = await macJob({ kind: 'photos', album }, (j) => { if (!alive || !msg.isConnected) stop.abort(); else msg.textContent = jobNote(j); }, { signal: stop.signal });
       if (!alive) return;
       const ids = res?.ids || [];
       await store.resync().catch(() => {});

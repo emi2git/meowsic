@@ -69,6 +69,27 @@ export function uid(prefix) {
   return prefix + '-' + [...r].map((b) => ALNUM[b % 36]).join('');
 }
 
+// Uploads are not hashed in the Worker (the free plan's 10 ms CPU): the app computes the SHA-256 with WebCrypto and
+// sends it (X-Content-Sha256; a sheet upload: X-Files-Sha256 = one per file, comma-separated, in order). The Worker
+// checks its format, hands it to R2 with the put (R2 refuses the put when the bytes don't match) and stores it; the
+// Mac helper checks it again after its download and fails the job on a mismatch. Small pages (≤ WORKER_HASH_MAX) from a
+// client that sends no hash are still hashed here (a few ms at most).
+export const WORKER_HASH_MAX = 2 * MB;
+const HEX64 = /^[0-9a-f]{64}$/;
+export function clientSha256(value) {
+  const v = String(value || '').trim().toLowerCase();
+  if (!HEX64.test(v)) throw new HttpError(400, 'The upload\'s SHA-256 header is missing or not 64 hex characters');
+  return v;
+}
+/** A put whose bytes R2 checks against the client's SHA-256: a mismatch is the client's error (400), not ours. */
+export async function putChecked(env, key, value, sha256, opts = {}) {
+  try { return await env.FILES.put(key, value, { ...opts, sha256, customMetadata: { ...(opts.customMetadata || {}), sha256 } }); }
+  catch (e) {
+    if (/sha-?256|checksum|digest|BadDigest/i.test(String(e?.message || e))) throw new HttpError(400, 'The file does not match its SHA-256 (upload damaged? try again)');
+    throw e;
+  }
+}
+
 export async function sha256Hex(data) {
   const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const h = await crypto.subtle.digest('SHA-256', buf);

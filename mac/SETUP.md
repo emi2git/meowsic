@@ -49,7 +49,7 @@ Logs: `~/Library/Logs/Meowsic/helper.log`, `~/Library/Logs/Meowsic/backup.log`.
 ## 4. launchd (helper always on; backup 03:30 nightly)
 ```sh
 cd ~/git/apps/meowsic
-cp mac/launchd/com.emi.meowsic-mac-helper.plist mac/launchd/com.emi.meowsic-cloud-backup.plist ~/Library/LaunchAgents/
+for p in com.emi.meowsic-mac-helper com.emi.meowsic-cloud-backup; do sed "s|__HOME__|$HOME|g" mac/launchd/$p.plist > ~/Library/LaunchAgents/$p.plist; done   # the templates say __HOME__
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.emi.meowsic-mac-helper.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.emi.meowsic-cloud-backup.plist
 launchctl kickstart gui/$(id -u)/com.emi.meowsic-cloud-backup     # one backup now, to see it work from launchd

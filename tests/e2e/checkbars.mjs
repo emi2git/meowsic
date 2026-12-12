@@ -14,7 +14,7 @@ import './live-guard.mjs'; // refuses the live app / library
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 const BASE = process.env.BASE || 'http://localhost:5371/';
-const SHOTS = process.env.SHOTS || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/editnotes';
+const SHOTS = process.env.SHOTS || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/editnotes';
 const SHEET = process.env.SHEET || 's-7ruo66q';
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--autoplay-policy=no-user-gesture-required'] });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,7 +41,7 @@ const scoreXml = (title) => '<?xml version="1.0" encoding="UTF-8"?>\n<score-part
 // the other reader's bar 2: A4 G4 F4 E4 over the same left hand
 const ALT2 = '<measure number="2">' + [69, 67, 65, 64].map((m) => note([m], 1, 1)).join('') + '<backup><duration>8</duration></backup>' + note([59], 2, 2) + note([55], 2, 2) + '</measure>';
 // check.json as omr.py writes it; the page is a sheet photo from the test data (1477 × 1934)
-const DATA = process.env.DATA || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/editnotes-data';
+const DATA = process.env.DATA || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/editnotes-data';
 const PAGE = `${DATA}/items/${SHEET}/${SHEET} 1.jpg`;
 const SIDECAR = { version: 1, sheetId: SHEET, pages: [{ page: 1, file: 'page1.jpg', width: 1477, height: 1934 }], decisions: [], bars: [
   { bar: 2, page: 1, box: [148, 580, 738, 735], reasons: ['the two readers disagree'], alternatives: [{ id: 'audiveris', label: 'Second reader', musicxml: ALT2 }] },

@@ -3,7 +3,7 @@
 // Saved copies are kept tidy: one copy per URL path (the newest ?v=), an index in IndexedDB with the
 // size and last use of each, a size cap (least recently used go first), and a clean-up the app asks
 // for after each sync with the Mac (items the Mac no longer has). The app shell is never touched.
-const SHELL = 'meowsic-shell-v70', DATA = 'meowsic-data-v1';
+const SHELL = 'meowsic-shell-v71', DATA = 'meowsic-data-v1';
 // the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
 // then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
 const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';

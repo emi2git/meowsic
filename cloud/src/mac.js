@@ -319,11 +319,11 @@ export async function failed(request, env, id) {
 
 // ---------- backup ----------
 async function tableNames(env) {
-  const r = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name").all();
+  const r = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all();
   return r.results.map((x) => x.name);
 }
 export async function backupTables(env) {
-  const r = await env.DB.prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' AND sql IS NOT NULL ORDER BY name").all();
+  const r = await env.DB.prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND sql IS NOT NULL ORDER BY name").all();
   const tables = [];
   for (const t of r.results.filter((x) => x.type === 'table')) tables.push({ name: t.name, sql: t.sql, rows: (await env.DB.prepare(`SELECT COUNT(*) AS n FROM "${t.name.replace(/"/g, '')}"`).first()).n });
   return json({ tables, indexes: r.results.filter((x) => x.type === 'index').map((x) => x.sql) });

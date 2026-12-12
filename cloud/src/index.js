@@ -2,7 +2,7 @@
 // the /api the web app already uses (same paths and JSON as the Mac server), the admin pages, request access, and
 // the Mac helper API. See cloud/README.md.
 import { HttpError, json, now, sameOrigin } from './http.js';
-import { AuthError, authenticate, isDev, isLocalHost } from './auth.js';
+import { AuthError, authenticate, isDev, isLocalHost, verifyServiceToken } from './auth.js';
 import { track } from './devices.js';
 import { requestPage, postRequestAccess, getDecide, postDecide, TURNSTILE_ORIGIN } from './access.js';
 import * as admin from './admin.js';
@@ -17,7 +17,7 @@ import { listActivity, undo, logEvent, finalize } from './undo.js';
 import { notInCloud } from './maconly.js';
 import { page, esc } from './html.js';
 import { prune as pruneRate, hit, add } from './rate.js';
-import { d1Write } from './quota.js';
+import { d1Write, WRITE_CAPS } from './quota.js';
 import { withMeter, usage as r2Usage, blocked as r2Blocked, reconcile } from './meter.js';
 
 const ID = '([^/]+)';
@@ -87,6 +87,7 @@ const API = [
   r('GET', '/api/ai/status', () => json({ cloud: true, runsOn: 'mac', detail: 'The tag AI runs on the Mac: a job waits until the Mac helper takes it.' })),
   r('POST', `/api/failures/${ID}/retry`, ({ env, m }) => jobs.retryFailure(env, d(m[1]))),
   r('GET', '/api/admin/usage', ({ env, user }) => { needAdmin(user); return admin.usageJson(env); }),
+  r('GET', '/api/admin/badge', ({ env, user }) => { needAdmin(user); return admin.badge(env); }),
 ];
 
 const MAC = [
@@ -208,9 +209,9 @@ function errorResponse(e, request) {
   return json({ detail: 'Something went wrong on the server.' }, 500);
 }
 
-// Per user per day: at most this many writes and this many uploaded bytes (keeps one account from using up the free
-// plan's D1 writes / R2 operations for everyone).
-export const WRITE_CAPS = { writes: 3000, bytes: 1500 * 1024 * 1024 };
+// Per user per day: at most WRITE_CAPS.writes writes (API writes + devices.js rows) and WRITE_CAPS.bytes uploaded
+// (quota.js; keeps one account from using up the free plan's D1 writes / R2 operations for everyone).
+export { WRITE_CAPS };
 
 // Refuse before routing: a setup that still has placeholders (fail closed), dev keys off localhost, a host other than
 // the configured one, and encoded path tricks (%2f, %5c, %2e%2e, backslash) on any path.
@@ -286,12 +287,13 @@ async function handle(request, env, ctx) {
     return withHeaders(res, (res.headers.get('content-type') || '').includes('html') ? CSP_REQUEST : CSP_JSON);
   }
 
-  // the Mac helper: bearer token, no Access login (Access Service Token in front). Access forwards a service-token
-  // request with Cf-Access-Jwt-Assertion (or the client id header when the policy is Service Auth); a request
-  // without either did not come through the /api/mac Access application (F7: e.g. a path normalised by workerd
-  // from an open path) and is refused before the token is even looked at. Dev (localhost) has no Access.
+  // the Mac helper: bearer token, no Access login. Outside dev it must also have come through the /api/mac Access
+  // application (Service Auth with the helper's service token): Access then adds a signed JWT, verified here
+  // (auth.js verifyServiceToken: the Mac app's AUD, common_name = the service token's Client ID). A request that did
+  // not pass that application (F7: e.g. a path normalised by workerd from an open path) has no such JWT and is refused
+  // before the bearer token is even looked at. Dev (localhost) has no Access.
   if (path.startsWith('/api/mac/')) {
-    if (!isDev(env) && !request.headers.get('cf-access-jwt-assertion') && !request.headers.get('cf-access-client-id')) throw new HttpError(403, 'The Mac helper must come through Access (service token)');
+    if (!isDev(env)) await verifyServiceToken(request, env);
     const scope = await mac.macScope(request, env);
     const backup = path.startsWith('/api/mac/backup/');
     if ((backup && scope !== 'backup') || (!backup && scope !== 'jobs')) throw new HttpError(403, `This token's scope is ${scope}`);
@@ -311,8 +313,11 @@ async function handle(request, env, ctx) {
   const isApi = path.startsWith('/api/');
   const isAdmin = path === '/admin' || path.startsWith('/admin/');
   const navigation = request.headers.get('sec-fetch-mode') === 'navigate' || (request.headers.get('accept') || '').includes('text/html');
+  // a top-level page load (not a fetch, not a frame): the only kind of request that may make a device row
+  const dest = request.headers.get('sec-fetch-dest');
+  const topLevel = method === 'GET' && !isApi && navigation && (dest ? dest === 'document' : true);
   let device = null;
-  if (isApi || isAdmin || navigation) device = await track(request, env, ctx, user, { quiet: isApi && !isWrite });
+  if (isApi || isAdmin || navigation) device = await track(request, env, ctx, user, { quiet: isApi && !isWrite, navigation: topLevel });
   const finish = (res) => { if (device?.setCookie) { const h = new Headers(res.headers); h.append('Set-Cookie', device.setCookie); return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); } return res; };
 
   if (isAdmin) {

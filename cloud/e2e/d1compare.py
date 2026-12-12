@@ -22,7 +22,7 @@ def db_file(persist: str) -> Path:
 def tables(c):
     return {r[0]: [x[1] for x in c.execute(f'PRAGMA table_info({cs.ident(r[0])})')]
             for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-                               "AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations'")}
+                               "AND name NOT LIKE '_cf_%'")}  # d1_migrations too: a restore must keep it
 
 
 def main():

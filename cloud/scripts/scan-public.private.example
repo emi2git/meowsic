@@ -1,0 +1,5 @@
+# Private words for scan-public.mjs: copy to scan-public.private (git-ignored) and put one real word per line
+# (names, user names, family names, account names). They never go in the repo, not even hashed.
+# Matching is case-insensitive and on substrings. Lines starting with # are ignored.
+your-first-name
+your-user-name

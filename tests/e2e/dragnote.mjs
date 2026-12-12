@@ -11,7 +11,7 @@ import './live-guard.mjs'; // refuses the live app / library
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 const BASE = process.env.BASE || 'http://localhost:5391/';
-const SHOTS = process.env.SHOTS || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/dragnote';
+const SHOTS = process.env.SHOTS || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/dragnote';
 fs.mkdirSync(SHOTS, { recursive: true });
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -8,7 +8,7 @@ import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 const PORT = process.env.PORT || 5317;
 const ORIGIN = `http://localhost:${PORT}`;
-const SHOTS = process.env.SHOTS || '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/beta2';
+const SHOTS = process.env.SHOTS || (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/beta2';
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;

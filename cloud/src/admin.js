@@ -53,9 +53,22 @@ ${u.visits.map((v) => `<tr><td>${esc(fmtTime(v.started))} – ${esc(fmtTime(v.la
 <p class="muted">Visits are kept 90 days.</p>`);
 }
 
-// F4: a device is only a cookie in one browser. Revoking it signs out that browser; someone who clears cookies is a
-// "new device" again. Real lockout = revoke the user (Users) and remove them from the Access policy.
-export const DEVICE_NOTE = '<p class="muted note-device">Revoke here signs out <strong>one browser</strong> (its device cookie). It does not lock a person out: a browser that clears its cookies comes back as a new device (and you get a new-device alert). To lock someone out, revoke the <a href="/admin/users">user</a> and remove their email from the Cloudflare Access policy.</p>';
+// What a device revoke does (devices.js): it ends that browser's Access sign-in (with or without its cookie) and keeps
+// the same browser + IP out for 30 days. It is not a lockout of the person: they can sign in with Google again from
+// another browser / network (a new-device alert). Full lockout = revoke the user + remove them from the Access policy.
+export const DEVICE_NOTE = '<p class="muted note-device">Revoke here ends <strong>one browser\'s sign-in</strong>: its device cookie and its Cloudflare Access session are refused (also if the cookie is deleted; the browser has to sign in with Google again), and the same browser from the same IP address is refused for 30 days. It does <strong>not</strong> lock the person out: signing in with Google again from another browser or network shows up here as a new device. <strong>Full lockout = revoke the <a href="/admin/users">user</a> and remove their email from the Cloudflare Access policy.</strong></p>';
+
+/** GET /api/admin/badge (admins): what waits on /admin, for the app's header badge. Reads only (one D1 query). */
+export async function badge(env) {
+  const r = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM access_requests WHERE status='pending') AS requests,
+    (SELECT COUNT(*) FROM devices WHERE first_seen > COALESCE((SELECT CAST(value AS INTEGER) FROM cloud_meta WHERE key='admin_seen_devices'), 0)) AS new_devices`).first();
+  const requests = Number(r?.requests || 0), newDevices = Number(r?.new_devices || 0);
+  return json({ requests, newDevices, total: requests + newDevices, url: '/admin' });
+}
+/** The admin looked at the devices: the badge's "new devices" start again from now (one write per page view). */
+async function markDevicesSeen(env) {
+  await env.DB.prepare("INSERT INTO cloud_meta(key, value) VALUES ('admin_seen_devices', ?1) ON CONFLICT(key) DO UPDATE SET value=?1").bind(String(Date.now())).run();
+}
 
 function deviceTable(devices, focus = '') {
   return `<table><tr><th>Who</th><th>Device</th><th>Where</th><th>IP</th><th>First seen</th><th>Last seen</th><th>Requests</th><th></th></tr>
@@ -68,6 +81,7 @@ ${d.revoked_at ? `<span class="muted">revoked</span> <button name="action" value
 export async function devicesPage(request, env) {
   const focus = new URL(request.url).searchParams.get('device') || '';
   const rows = (await env.DB.prepare('SELECT * FROM devices ORDER BY (id=?) DESC, last_seen DESC LIMIT 300').bind(focus).all()).results;
+  await markDevicesSeen(env);
   return page('Devices · Meowsic admin', `${adminNav()}<h1>Devices</h1>${focus ? '<p>The device from the alert is highlighted.</p>' : ''}${DEVICE_NOTE}${deviceTable(rows, focus)}`);
 }
 

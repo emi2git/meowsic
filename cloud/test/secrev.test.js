@@ -6,7 +6,7 @@ import worker from '../src/index.js';
 import { postRequestAccess } from '../src/access.js';
 import { cleanLink } from '../src/jobs.js';
 import { QUOTA, d1Write } from '../src/quota.js';
-import { call, mac, addUser, png, XML, DEV, ADMIN } from './helpers.js';
+import { call, mac, addUser, png, XML, DEV, ADMIN, nav, newDevice, jwt, otherKey } from './helpers.js';
 
 const ctx = { waitUntil() {}, passThroughOnException() {} };
 const j = async (r) => { const t = await r.text(); try { return JSON.parse(t); } catch { return t; } };
@@ -55,23 +55,25 @@ describe('security review fixes', () => {
     expect(r.status).toBe(411);
   });
 
-  it('F4: the device pages say a device revoke is one browser only; held-back alerts are logged once an hour', async () => {
+  it('F4: the device pages say what a device revoke does and that full lockout = user revoke; held-back alerts are logged once an hour', async () => {
     const html = await (await call('/admin/devices', { headers: { Accept: 'text/html' } })).text();
-    expect(html).toContain('signs out <strong>one browser</strong>');
+    expect(html).toContain('ends <strong>one browser\'s sign-in</strong>');
+    expect(html).toContain('It does <strong>not</strong> lock the person out');
+    expect(html).toContain('Full lockout = revoke the');
     await addUser('many@example.com');
-    for (let i = 0; i < 8; i++) await call('/api/health', { as: 'many@example.com', device: DEV(4000 + i) });
+    for (let i = 0; i < 8; i++) await nav('/', { as: 'many@example.com', ip: `192.0.2.${40 + i}` });
     const held = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE kind='new-device-held' AND subject LIKE '%many@example.com%'").first();
     expect(held.n).toBe(1);
   });
 
   it('F5: a revoked device can still sign out (wipe), and a revoked navigation gets Clear-Site-Data', async () => {
     await addUser('gone5@example.com');
-    await call('/api/health', { as: 'gone5@example.com', device: DEV(5005) });
-    await env.DB.prepare('UPDATE devices SET revoked_at=? WHERE id=?').bind(Date.now(), DEV(5005)).run();
-    const nav = await call('/', { as: 'gone5@example.com', device: DEV(5005), headers: { Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } });
+    const D5 = await newDevice('gone5@example.com');
+    await env.DB.prepare('UPDATE devices SET revoked_at=? WHERE id=?').bind(Date.now(), D5).run();
+    const nav = await call('/', { as: 'gone5@example.com', device: D5, headers: { Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } });
     expect(nav.status).toBe(403);
     expect(nav.headers.get('clear-site-data')).toContain('storage');
-    const so = await call('/signout', { as: 'gone5@example.com', device: DEV(5005), method: 'POST' });
+    const so = await call('/signout', { as: 'gone5@example.com', device: D5, method: 'POST' });
     expect(so.status).toBe(303);
     expect(so.headers.get('clear-site-data')).toContain('storage');
     expect((await call('/signout', { as: null, method: 'POST', origin: 'https://evil.example.net' })).status).toBe(403);
@@ -101,16 +103,38 @@ describe('security review fixes', () => {
     await expect(d1Write({ DB: fullDb }, 'x@example.com', 10)).rejects.toMatchObject({ status: 507 });
   });
 
-  it('F7: /api/mac needs the Access service-token header outside dev; normalised dot segments are refused', async () => {
-    const prod = { ...env, ENVIRONMENT: 'production', PUBLIC_ORIGIN: 'https://meowsic.example.com' };
-    const req = (path, h = {}) => new Request(`https://meowsic.example.com${path}`, { method: 'POST', headers: { Authorization: `Bearer ${env.TEST_MAC_TOKEN}`, 'Content-Type': 'application/json', ...h }, body: '{}' });
-    expect((await worker.fetch(req('/api/mac/jobs/claim'), prod, ctx)).status).toBe(403);
-    expect([200, 204]).toContain((await worker.fetch(req('/api/mac/jobs/claim', { 'cf-access-client-id': 'id.access' }), prod, ctx)).status);
-    // the reviewer's path: URL parsing turns it into /api/mac/jobs/claim before the Worker sees it, so the Access
-    // header check above is what stops it (without that header, production refuses every /api/mac call)
-    const norm = new Request('https://meowsic.example.com/request-access/.%2e/api/mac/jobs/claim', { method: 'POST', headers: { Authorization: `Bearer ${env.TEST_MAC_TOKEN}` }, body: '{}' });
-    expect(new URL(norm.url).pathname).toBe('/api/mac/jobs/claim');
-    expect((await worker.fetch(norm, prod, ctx)).status).toBe(403);
+  it('F7 / review 3: outside dev /api/mac needs a verified Access service-token JWT (not a client-sent header); dot segments are refused', async () => {
+    // production keys = the test key's public half, served as the team's JWKS
+    const team = 'team.cloudflareaccess.com';
+    const prod = { ...env, ENVIRONMENT: 'production', PUBLIC_ORIGIN: 'https://meowsic.example.com', ACCESS_TEAM_DOMAIN: team, MAC_ACCESS_AUD: 'mac-aud', MAC_SERVICE_TOKEN_ID: 'abc123.access' };
+    const { _resetCaches } = await import('../src/auth.js');
+    _resetCaches();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (String(url) === `https://${team}/cdn-cgi/access/certs` ? new Response(env.DEV_JWKS, { headers: { 'content-type': 'application/json' } }) : realFetch(url, init));
+    try {
+      const svc = (claims = {}, o = {}) => jwt('', { ...o, claims: { email: undefined, sub: '', iss: `https://${team}`, aud: ['mac-aud'], common_name: 'abc123.access', ...claims } });
+      const req = (path, h = {}) => new Request(`https://meowsic.example.com${path}`, { method: 'POST', headers: { Authorization: `Bearer ${env.TEST_MAC_TOKEN}`, 'Content-Type': 'application/json', ...h }, body: '{}' });
+      const status = async (h) => (await worker.fetch(req('/api/mac/jobs/claim', h), prod, ctx)).status;
+      expect(await status()).toBe(403);
+      expect(await status({ 'cf-access-client-id': 'abc123.access' })).toBe(403); // a header anyone can send is no lock
+      expect(await status({ 'cf-access-client-id': 'abc123.access', 'cf-access-client-secret': 'x' })).toBe(403);
+      expect(await status({ 'cf-access-jwt-assertion': 'not.a.jwt' })).toBe(401);
+      expect(await status({ 'cf-access-jwt-assertion': await svc({ common_name: 'other.access' }) })).toBe(403); // another service token
+      expect(await status({ 'cf-access-jwt-assertion': await svc({ aud: [env.ACCESS_AUD] }) })).toBe(401); // the user app's token
+      expect(await status({ 'cf-access-jwt-assertion': await svc({ iss: 'https://evil.cloudflareaccess.com' }) })).toBe(401);
+      expect(await status({ 'cf-access-jwt-assertion': await svc({}, { key: otherKey() }) })).toBe(401); // not signed by Access
+      expect([200, 204]).toContain(await status({ 'cf-access-jwt-assertion': await svc() }));
+      // the JWT is not enough without the bearer token
+      const noBearer = new Request('https://meowsic.example.com/api/mac/jobs/claim', { method: 'POST', headers: { 'cf-access-jwt-assertion': await svc(), 'Content-Type': 'application/json' }, body: '{}' });
+      expect((await worker.fetch(noBearer, prod, ctx)).status).toBe(401);
+      // not set up: fail closed
+      expect((await worker.fetch(req('/api/mac/jobs/claim', { 'cf-access-jwt-assertion': await svc() }), { ...prod, MAC_SERVICE_TOKEN_ID: '' }, ctx)).status).toBe(503);
+      // the reviewer's path: URL parsing turns it into /api/mac/jobs/claim before the Worker sees it, so the Access
+      // JWT check above is what stops it (without that JWT, production refuses every /api/mac call)
+      const norm = new Request('https://meowsic.example.com/request-access/.%2e/api/mac/jobs/claim', { method: 'POST', headers: { Authorization: `Bearer ${env.TEST_MAC_TOKEN}`, 'cf-access-client-id': 'abc123.access' }, body: '{}' });
+      expect(new URL(norm.url).pathname).toBe('/api/mac/jobs/claim');
+      expect((await worker.fetch(norm, prod, ctx)).status).toBe(403);
+    } finally { globalThis.fetch = realFetch; _resetCaches(); }
   });
 
   it('F8: job params are checked in the Worker (link hosts, userinfo, port, redirects, outputs, types)', async () => {

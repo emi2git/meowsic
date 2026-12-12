@@ -1407,3 +1407,8 @@ body:has(.viewer.noting) .toast { bottom: auto; top: calc(64px + var(--sat)); } 
 /* ---------- "New version — Reload" (js/update.js): the Mac has newer code but Edit notes is open ---------- */
 .update-pill { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 125; padding: 8px 14px; border-radius: 99px; border: 0; background: var(--acc); color: var(--acc-ink); font-weight: 700; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .2); cursor: pointer; }
 [data-device="phone"] .update-pill { bottom: calc(72px + env(safe-area-inset-bottom)); }
+/* the cloud's admin badge (adminbadge.js) */
+.admin-badge { display: inline-block; margin: -4px 0 8px 12px; padding: 2px 10px; border-radius: 999px; background: #d93025; color: #fff; font-size: 12px; font-weight: 600; text-decoration: none; }
+.admin-badge[hidden] { display: none; }
+#tab-more[data-admin-badge]:not([data-admin-badge=""]) { position: relative; }
+#tab-more[data-admin-badge]:not([data-admin-badge=""])::after { content: attr(data-admin-badge); position: absolute; top: 2px; right: 18%; min-width: 16px; padding: 0 4px; border-radius: 999px; background: #d93025; color: #fff; font-size: 10px; line-height: 16px; }

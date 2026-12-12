@@ -17,7 +17,7 @@ check('empty library', (await page.$eval('#main', (e) => e.textContent)).include
 fs.mkdirSync('/tmp/mtest', { recursive: true });
 const png = (s) => fs.readFileSync(new URL('./shots/mac-light-item_s_001.png', import.meta.url));
 await page.goto(BASE + '#/add-sheets', { waitUntil: 'networkidle0' });
-const files = ['Moon River 1.png', 'Moon River 2.png', 'Edelweiss.png'].map((n, i) => { const p = '/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/e2e/up-' + i + '.png'; fs.writeFileSync(p, Buffer.concat([png(), Buffer.from('x' + i)])); const q = p.replace(/up-\d\.png$/, n.replace(/ /g, '_')); fs.copyFileSync(p, q); return q; });
+const files = ['Moon River 1.png', 'Moon River 2.png', 'Edelweiss.png'].map((n, i) => { const p = (process.env.SCRATCH || '/tmp/meowsic-e2e') + '/e2e/up-' + i + '.png'; fs.writeFileSync(p, Buffer.concat([png(), Buffer.from('x' + i)])); const q = p.replace(/up-\d\.png$/, n.replace(/ /g, '_')); fs.copyFileSync(p, q); return q; });
 const input = await page.$('#files'); await input.uploadFile(...files); await sleep(2500);
 check('review groups 2 sheets', (await page.$$('.rv-card')).length === 2, (await page.$$('.rv-card')).length);
 await page.click('#rv-add'); await sleep(2500);
@@ -60,7 +60,7 @@ await page.click('#sc-play');
 await page.evaluate(async (id) => { const { store } = await import('/js/store.js'); store.bin([id]); }, mr.id); await sleep(500);
 check('trash on the Mac', (await api('/items/' + mr.id)).deleted === true);
 await page.evaluate(async (id) => { const { store } = await import('/js/store.js'); store.purge([id]); }, mr.id); await sleep(800);
-check('purge deletes the folder', !fs.existsSync('/private/tmp/claude-501/-Users-emi2mac/4133b106-9ccb-4a6c-97de-aed86ecf9500/scratchpad/mdata/items/' + mr2.folder));
+check('purge deletes the folder', !fs.existsSync((process.env.SCRATCH || '/tmp/meowsic-e2e') + '/mdata/items/' + mr2.folder));
 // offline: server unreachable → cached library
 console.log(`\n${pass} passed, ${fail} failed`); console.log(errs.length ? 'errors:\n' + errs.join('\n') : 'no console errors');
 await b.close();

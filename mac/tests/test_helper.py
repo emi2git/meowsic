@@ -138,13 +138,32 @@ def test_transcribe_audio_upload(fake, helper_env):
 
 
 def test_inputs_without_sha256_are_refused(fake, helper_env):
-    """Every input carries its sha256 (the Worker hashes audio uploads too): one without is refused, never run."""
+    """Every input carries its sha256 (the app's, for uploads): one without is refused, never run."""
     data = b'\x00\x00\x00\x18ftypM4A fake audio'
     fake.put_r2('jobs/x/in/upload.m4a', data)
     jid = fake.add_job('transcribe', {'outputs': ['original']}, inputs=[{'name': 'upload.m4a', 'key': 'jobs/x/in/upload.m4a', 'size': len(data), 'sha256': ''}])
     assert run_helper(helper_env).returncode == 0
     assert fake.jobs[jid]['status'] == 'failed' and 'sha256' in fake.jobs[jid]['error']
     with pytest.raises(helper.BadJob): helper.check_inputs('omr', [{'name': 'p.png', 'key': 'k/p.png', 'size': 9, 'sha256': ''}])
+
+
+def test_upload_with_a_wrong_client_sha256_fails_the_job(fake, helper_env):
+    """The Worker does not hash uploads: it stores the SHA-256 the app sent (X-Content-Sha256). A wrong one (a buggy or
+    lying client, or bytes changed on the way) must fail the job after the download, never run the engine on it."""
+    import hashlib
+    data = b'\x00\x00\x00\x18ftypM4A some uploaded audio'
+    fake.put_r2('jobs/up/in/upload.m4a', data)
+    wrong = hashlib.sha256(data + b'!').hexdigest()  # well-formed, but not these bytes
+    jid = fake.add_job('transcribe', {'upload': 'upload.m4a', 'outputs': ['original']},
+                       inputs=[{'name': 'upload.m4a', 'key': 'jobs/up/in/upload.m4a', 'size': len(data), 'sha256': wrong}])
+    assert run_helper(helper_env).returncode == 0
+    j = fake.jobs[jid]
+    assert j['status'] == 'failed' and 'sha256' in j['error'] and not j.get('result')
+    # the same upload with the right client hash runs
+    ok = fake.add_job('transcribe', {'upload': 'upload.m4a', 'outputs': ['original']},
+                      inputs=[{'name': 'upload.m4a', 'key': 'jobs/up/in/upload.m4a', 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}])
+    assert run_helper(helper_env).returncode == 0
+    assert fake.jobs[ok]['status'] == 'done'
 
 
 def test_omr_pages(fake, helper_env):

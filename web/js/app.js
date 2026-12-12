@@ -145,7 +145,9 @@ export function renderSide() {
     { label: 'Feedback', icon: 'tools', run: () => go('#/developer') },
     { label: 'Failed jobs', icon: 'warn', run: () => go('#/failed') },
     { label: 'Keyboard', icon: 'piano', run: () => go('#/beta/keyboard') },
+    ...(store.cloud && $('#tab-more').dataset.adminBadge ? [{ label: `Admin (${$('#tab-more').dataset.adminBadge} new)`, icon: 'warn', run: () => { location.href = '/admin'; } }] : []),
   ]);
+  if (store.cloud) import('./adminbadge.js').then((m) => m.startAdminBadge()).catch(() => {});
 }
 
 export function addMenu(anchor) {

@@ -5,11 +5,8 @@ name = "meowsic"
 main = "src/index.js"
 compatibility_date = "2026-08-01"
 compatibility_flags = ["nodejs_compat"]
-workers_dev = false            # only the custom domain (behind Cloudflare Access) answers
-preview_urls = false
-routes = [
-  { pattern = "REPLACE_HOSTNAME", custom_domain = true },   # e.g. meowsic.example.com (a zone in your account)
-]
+workers_dev = true             # production runs on https://meowsic.<account-subdomain>.workers.dev, behind Cloudflare Access
+preview_urls = false           # no per-version preview hostnames (they would be other, unprotected names)
 
 # web/ is served by this Worker (Workers Static Assets: the Pages equivalent on one origin). run_worker_first:
 # every request (pages too) passes the sign-in check and gets the security headers.
@@ -23,13 +20,14 @@ not_found_handling = "none"
 ENVIRONMENT = "production"
 ACCESS_TEAM_DOMAIN = "REPLACE_TEAM.cloudflareaccess.com"
 ACCESS_AUD = "REPLACE_ACCESS_APP_AUD_TAG"
-MAIL_FROM = "meowsic@REPLACE_EMAIL_ROUTING_DOMAIN"
-PUBLIC_ORIGIN = "https://REPLACE_HOSTNAME"
+MAIL_FROM = ""                  # email is off: alerts and access requests are shown on /admin (optional, see SETUP "Email")
+PUBLIC_ORIGIN = "https://meowsic.REPLACE_ACCOUNT_SUBDOMAIN.workers.dev"
+MAC_ACCESS_AUD = "REPLACE_MAC_ACCESS_APP_AUD_TAG"   # the AUD tag of the "Meowsic Mac helper" Access application
 TURNSTILE_SITE_KEY = "REPLACE_TURNSTILE_SITE_KEY"
 CF_ACCOUNT_ID = "REPLACE_ACCOUNT_ID"
 # secrets (wrangler secret put …): OWNER_EMAIL and ADMIN_EMAIL (your Gmail: never in this file, the repo is public;
 # the Worker refuses everything until both are set), TURNSTILE_SECRET, APPROVAL_SECRET, MAC_HELPER_TOKEN_SHA256,
-# MAC_BACKUP_TOKEN_SHA256
+# MAC_BACKUP_TOKEN_SHA256, MAC_SERVICE_TOKEN_ID (the Access service token's Client ID; /api/mac refuses without it)
 
 [[d1_databases]]
 binding = "DB"
@@ -41,9 +39,8 @@ migrations_dir = "migrations"
 binding = "FILES"
 bucket_name = "meowsic-files"
 
-[[send_email]]
-name = "EMAIL"   # no destination_address here (public repo): Email Routing delivers only to verified addresses, and the
-                 # Worker only ever sends to ADMIN_EMAIL
+# No [[send_email]] binding: email is off (workers.dev has no Email Routing). Every alert is kept in D1 and shown on
+# /admin; the code sends mail only if an EMAIL binding and MAIL_FROM are added later (SETUP "Email (optional)").
 
 [triggers]
 crons = ["17 3 * * *"]
@@ -58,7 +55,6 @@ head_sampling_rate = 1
 name = "meowsic-dev"
 workers_dev = false
 routes = []
-send_email = [{ name = "EMAIL", destination_address = "admin@example.com" }]   # never used in dev: mails are captured in D1 email_log
 
 [env.dev.assets]
 directory = "../web"
@@ -77,7 +73,7 @@ PUBLIC_ORIGIN = ""
 CF_ACCOUNT_ID = ""
 TURNSTILE_SITE_KEY = "1x00000000000000000000AA"              # Cloudflare's documented always-pass test key
 TURNSTILE_SECRET = "1x0000000000000000000000000000000AA"     # documented test secret (accepted only in dev)
-APPROVAL_SECRET = "<removed-dev-secret>"
+# APPROVAL_SECRET: made per run by the test runners (random), never here
 # MAC_HELPER_TOKEN_SHA256 / MAC_BACKUP_TOKEN_SHA256: made per run by the test runners (fresh random tokens), never here
 # DEV_JWKS (the test key's public half) is passed by the tests / e2e via --var or .dev.vars, never committed here.
 

@@ -1,14 +1,16 @@
 // The meowsic repo is PUBLIC. This scans every tracked file (working tree, or a commit with --ref) for things that
 // must never be in it, and exits 1 on any hit:
-//   personal email addresses (anything but example.com / example.org / noreply), personal names (kept here only as
-//   SHA-256 of the lower-case word, so this file never names them; extra words: $MEOWSIC_SCAN_WORDS), 32-hex account
-//   ids, UUID database ids (other than all zeros), 64-hex strings (token hashes, keys), PEM private keys, Cloudflare
-//   API-token-looking strings, real Turnstile keys (only Cloudflare's documented 1x/2x/3x test keys are fine).
+//   personal email addresses (anything but example.com / example.org / noreply), private words (names, user names:
+//   never in this repo, not even hashed: a git-ignored list, see below), 32-hex account ids, UUID database ids (other
+//   than all zeros), 64-hex strings (token hashes, keys), PEM private keys, Cloudflare API-token-looking strings, real
+//   Turnstile keys (only Cloudflare's documented 1x/2x/3x test keys are fine), home-folder paths (/Users/<name>/),
+//   real Cloudflare Access team names (<team>.cloudflareaccess.com and "team name, e.g. `…`").
+// Private words: cloud/scripts/scan-public.private (git-ignored, one word per line; copy scan-public.private.example)
+// and/or $SCAN_PUBLIC_PRIVATE (comma-separated). Without either the scan warns loudly and fails under CI / --strict.
 // Known, reviewed exceptions: cloud/scripts/scan-public.allow (`<path>\t<regex the line must match>`).
-//   node cloud/scripts/scan-public.mjs [--ref <commit>]        (runs in `cd cloud && npm test`; run it before every push)
+//   node cloud/scripts/scan-public.mjs [--ref <commit>] [--strict]        (runs in `cd cloud && npm test`; run it before every push)
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,6 +27,12 @@ const RULES = [
   ['private key', 'BEGIN [A-Z ]*PRIVATE KEY', /BEGIN [A-Z ]*PRIVATE KEY/g, () => true],
   ['API token', '(cfut_|cfat_|cfk_|CLOUDFLARE_API_TOKEN)', /(cfut_|cfat_|cfk_)[A-Za-z0-9_-]{8,}|CLOUDFLARE_API_TOKEN\s*[=:]\s*['"]?[A-Za-z0-9_-]{20,}/g, () => true],
   ['Turnstile key', '0x4A{7}', /0x4A{7}[A-Za-z0-9_-]*/g, () => true],
+  // a home folder names its owner: write ~/… or /Users/<you>/ instead (macOS's shared /Users/Shared/ is fine)
+  ['home path', '/Users/[^/[:space:]]+/', /\/Users\/[^/\s'"`]+\//g, (m) => !/^\/Users\/(<[^>]+>|Shared|\$\{?USER\}?|\$HOME)\/$/.test(m)],
+  // an Access team name is the start of the login URL: only placeholders (<team>, REPLACE_TEAM) and the tests' made-up
+  // `team` / `evil` / `meowsic-dev` may appear
+  ['Access team', 'cloudflareaccess\\.com', /[A-Za-z0-9<>_-]+\.cloudflareaccess\.com/g, (m) => !/^(<team>|<your-team>|REPLACE_TEAM|team|evil|meowsic-dev)\.cloudflareaccess\.com$/.test(m)],
+  ['team name example', 'team name', /team name[^`\n]{0,30}`[^`]+`/gi, (m) => !/`(<[^>]+>|REPLACE_[A-Z_]+)`$/.test(m)],
 ];
 
 const allow = readFileSync(join(HERE, 'scan-public.allow'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#'))
@@ -36,10 +44,19 @@ function grep(pattern) {
   try { return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 << 20 }).split('\n').filter(Boolean); } catch (e) { if (e.status === 1) return []; throw e; }
 }
 
-// personal names: SHA-256 of the word (lower case); never the word itself in this public repo
-const NAME_HASHES = new Set(['<removed-name-hash>', '<removed-name-hash>',
-  ...String(process.env.MEOWSIC_SCAN_WORDS || '').split(',').filter(Boolean).map((w) => createHash('sha256').update(w.trim().toLowerCase()).digest('hex'))]);
-const SELF = /^cloud\/scripts\/scan-public\.(mjs|allow)$/; // patterns only (checked by hand: no names, no addresses)
+// private words (names, user names): from a git-ignored file and / or the environment, never from this repo
+const strict = process.argv.includes('--strict') || !!process.env.CI;
+const PRIVATE_FILE = join(HERE, 'scan-public.private');
+const PRIVATE = new Set([
+  ...(existsSync(PRIVATE_FILE) ? readFileSync(PRIVATE_FILE, 'utf8').split('\n') : []),
+  ...String(process.env.SCAN_PUBLIC_PRIVATE || '').split(','),
+].map((w) => w.trim().toLowerCase()).filter((w) => w && !w.startsWith('#')));
+if (!PRIVATE.size) {
+  console.error('scan-public: WARNING: no private word list (cloud/scripts/scan-public.private or $SCAN_PUBLIC_PRIVATE):');
+  console.error('scan-public: WARNING: names and user names are NOT checked. Copy scan-public.private.example and fill it in.');
+  if (strict) process.exit(2);
+}
+const SELF = /^cloud\/scripts\/scan-public\.(mjs|allow|private\.example)$/; // patterns only (checked by hand: no names, no addresses)
 
 const hits = [];
 // names: every word of every tracked text file (third-party vendor code aside)
@@ -50,8 +67,9 @@ for (const f of files) {
   if (text.includes(0)) continue; // binary
   const lines = text.toString('utf8').split('\n');
   lines.forEach((line, i) => {
-    for (const w of new Set(line.toLowerCase().match(/[a-z0-9]{4,}/g) || [])) {
-      if (NAME_HASHES.has(createHash('sha256').update(w).digest('hex')) && !allow.some((a) => a.path.test(f) && a.re.test(line))) hits.push(`${f}:${i + 1}: personal name`);
+    const low = line.toLowerCase();
+    for (const w of PRIVATE) {
+      if (low.includes(w) && !allow.some((a) => a.path.test(f) && a.re.test(line))) { hits.push(`${f}:${i + 1}: private word`); break; }
     }
   });
 }
@@ -71,4 +89,4 @@ if (hits.length) {
   for (const h of hits.slice(0, 200)) console.log('  ' + h);
   process.exit(1);
 }
-console.log(`scan-public: clean (${ref || 'working tree'}, ${RULES.length} rules, ${allow.length} allowed lines)`);
+console.log(`scan-public: clean (${ref || 'working tree'}, ${RULES.length} rules, ${PRIVATE.size} private words, ${allow.length} allowed lines)`);

@@ -1,7 +1,7 @@
 // Item files from R2 (pages, any item file, thumbs, sung audio) and the sheet upload.
 // Every file is served with a fixed type from an allowlist, nosniff and a sandbox CSP (an uploaded file can never
 // run as a page); anything else is a download (attachment). Range requests work (Safari audio needs them).
-import { HttpError, json, now, sha256Hex, uid, LIMITS, MB } from './http.js';
+import { HttpError, json, now, sha256Hex, clientSha256, putChecked, uid, LIMITS, MB, WORKER_HASH_MAX } from './http.js';
 import { mustItem, getItem, writeItem } from './library.js';
 import { itemKey } from './scores.js';
 import { macOnly } from './maconly.js';
@@ -108,6 +108,9 @@ export async function uploadSheet(request, env) {
   if (files.length > 100) throw new HttpError(413, 'Up to 100 pages per upload');
   let mtimes = [];
   try { mtimes = JSON.parse(form.get('last_modified') || '[]').map((x) => (x ? Math.trunc(Number(x)) : null)); } catch { throw new HttpError(400, 'last_modified must be a JSON list of ms'); }
+  // the pages' SHA-256s from the app (X-Files-Sha256, in file order); without them only small pages are hashed here
+  const given = request.headers.has('x-files-sha256') ? String(request.headers.get('x-files-sha256')).split(',').map(clientSha256) : null;
+  if (given && given.length !== files.length) throw new HttpError(400, 'X-Files-Sha256 needs one SHA-256 per file');
   const blobs = [], skipped = [];
   for (const [n, f] of files.entries()) {
     if (f.size > LIMITS.page) throw new HttpError(413, `${f.name}: over ${LIMITS.page / MB} MB`);
@@ -115,10 +118,11 @@ export async function uploadSheet(request, env) {
     const ext = sniffImage(data);
     if (ext === 'pdf') return macOnly('PDF pages', 'Turning a PDF into pages needs the Mac for now. Add the pages as photos (JPEG / PNG), or add the PDF on the Mac.');
     if (!ext) throw new HttpError(415, `Not an image: ${String(f.name).slice(0, 80)}`);
-    const sha = await sha256Hex(data);
+    if (!given && data.byteLength > WORKER_HASH_MAX) throw new HttpError(428, `${String(f.name).slice(0, 80)}: pages over ${WORKER_HASH_MAX / MB} MB need X-Files-Sha256 (reload the app)`);
+    const sha = given ? given[n] : await sha256Hex(data);
     const dup = await env.DB.prepare('SELECT item_id FROM sheet_page WHERE sha256=? LIMIT 1').bind(sha).first();
     if (dup || blobs.some((b) => b.sha === sha)) { skipped.push({ file: String(f.name).slice(0, 200), duplicateOf: dup?.item_id ?? null }); continue; }
-    blobs.push({ data, ext, sha, when: n < mtimes.length && Number.isFinite(mtimes[n]) ? mtimes[n] : null });
+    blobs.push({ data, ext, sha, checked: !!given, when: n < mtimes.length && Number.isFinite(mtimes[n]) ? mtimes[n] : null });
   }
   if (!blobs.length) throw new HttpError(409, { message: 'These pages are already in the library', skipped });
   const itemId = String(form.get('item_id') || '');
@@ -140,7 +144,8 @@ export async function uploadSheet(request, env) {
   const st = [];
   for (const b of blobs) {
     const name = `${base} ${page}.${b.ext}`;
-    await env.FILES.put(itemKey(it.id, name), b.data, { httpMetadata: { contentType: typeOf(name) }, customMetadata: { sha256: b.sha } });
+    if (b.checked) await putChecked(env, itemKey(it.id, name), b.data, b.sha, { httpMetadata: { contentType: typeOf(name) } }); // R2 checks the client's hash
+    else await env.FILES.put(itemKey(it.id, name), b.data, { httpMetadata: { contentType: typeOf(name) }, customMetadata: { sha256: b.sha } });
     st.push(env.DB.prepare('INSERT INTO sheet_page(item_id, page, file, sha256, captured_at) VALUES (?,?,?,?,?)').bind(it.id, page, name, b.sha, b.when));
     st.push(env.DB.prepare(`INSERT INTO item_file(item_id, name, key, size, type, sha256, updated_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(item_id, name) DO UPDATE SET size=excluded.size, sha256=excluded.sha256, updated_at=excluded.updated_at`).bind(it.id, name, itemKey(it.id, name), b.data.byteLength, typeOf(name), b.sha, t));

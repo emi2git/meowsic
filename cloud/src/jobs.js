@@ -1,6 +1,6 @@
 // Jobs as the app sees them (jobs.py): create / list / status / cancel / dismiss, the audio upload, and retry of a
 // failed job. Jobs only wait here: the Mac helper (mac.js, /api/mac/*) claims and runs them.
-import { HttpError, json, now, readJson, sha256Hex, uid, LIMITS, MB } from './http.js';
+import { HttpError, json, now, readJson, clientSha256, putChecked, sha256Hex, uid, LIMITS, MB } from './http.js';
 import { mustItem } from './library.js';
 import { itemKey } from './scores.js';
 
@@ -213,10 +213,13 @@ const outputsOf = (v) => {
   return out.length ? [...new Set(out)] : ['original'];
 };
 
-/** POST /api/jobs/upload (multipart: file, title, outputs, artist, tags, source): an audio / video file → a transcribe job. */
+/** POST /api/jobs/upload (multipart: file, title, outputs, artist, tags, source; header X-Content-Sha256 = the file's
+ *  SHA-256, hex, computed by the app): an audio / video file → a transcribe job. The Worker never hashes it (http.js). */
 export async function uploadJob(request, env) {
   const len = Number(request.headers.get('content-length') || 0);
   if (!len) throw new HttpError(411, 'Content-Length is required');
+  if (!request.headers.has('x-content-sha256')) throw new HttpError(428, 'X-Content-Sha256 is required (the app sends the file\'s SHA-256; reload the app)');
+  const sha256 = clientSha256(request.headers.get('x-content-sha256'));
   if (len > LIMITS.audioUpload) throw new HttpError(413, `Too large: up to ${Math.round(LIMITS.audioUpload / MB)} MB`);
   const form = await request.formData();
   const file = form.get('file');
@@ -231,10 +234,8 @@ export async function uploadJob(request, env) {
   try { tags = JSON.parse(form.get('tags') || '[]'); } catch { throw new HttpError(400, 'tags must be a JSON list'); }
   const id = uid('job');
   const key = `jobs/${id}/in/upload.${ext}`;
-  // its SHA-256 goes with the job input so the Mac helper can check what it downloads (F12)
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const sha256 = await sha256Hex(bytes);
-  const obj = await env.FILES.put(key, bytes, { httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: { sha256 } });
+  // the client's SHA-256 goes with the job input so the Mac helper can check what it downloads (F12); R2 checks it too
+  const obj = await putChecked(env, key, file, sha256, { httpMetadata: { contentType: 'application/octet-stream' } });
   const title = String(form.get('title') || '').trim() || name.replace(/\.[^.]+$/, '');
   const outs = outputsOf(form.get('outputs'));
   const params = { upload: `upload.${ext}`, fileName: name, outputs: outs, ...(String(form.get('artist') || '') ? { artist: String(form.get('artist')).slice(0, 200) } : {}), ...(Array.isArray(tags) && tags.length ? { tags: tags.map(String) } : {}) };

@@ -5,6 +5,9 @@
 import { HttpError, KB, MB } from './http.js';
 import { add } from './rate.js';
 
+// Per user per day: API writes + the device / visit rows devices.js makes (one counter), and uploaded bytes.
+export const WRITE_CAPS = { writes: 3000, bytes: 1500 * 1024 * 1024 };
+
 export const QUOTA = { inkPage: 512 * KB, inkItem: 4 * MB, inkPages: 500, setting: 16 * KB, settingsTotal: 1 * MB, settingKeys: 500,
   draftOps: 1 * MB, userD1PerDay: 20 * MB, dbMax: 450 * MB };
 

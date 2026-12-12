@@ -7,6 +7,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import zlib from 'node:zlib';
+import { randomFillSync } from 'node:crypto';
 import puppeteer from 'puppeteer-core';
 import { CHROME, ADMIN, MAC_UA, IPHONE_UA, counts, check, freePort, devVars, freshD1, jwt, makePng, XML, wrangler, startWorker, stopGroup } from './lib.mjs';
 
@@ -21,6 +23,18 @@ const envFile = join(tmp, 'dev.env');
 writeFileSync(envFile, devVars());
 let worker = null, browser = null;
 const sql = (q) => JSON.parse(wrangler(['d1', 'execute', 'DB', '--local', '--env', 'dev', '--persist-to', tmp, '--json', '--command', q]))[0].results;
+
+// a valid PNG of noise (does not compress): the size of a phone photo
+function noisyPng(w, h) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  randomFillSync(raw);
+  for (let y = 0; y < h; y++) raw[y * (w * 3 + 1)] = 0;
+  const crcT = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+  const crc = (buf) => { let x = 0xffffffff; for (const b of buf) x = crcT[(x ^ b) & 255] ^ (x >>> 8); return (x ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const l = Buffer.alloc(4); l.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
 
 async function main() {
   const port = await freePort();
@@ -254,6 +268,42 @@ async function main() {
   const left = await B.page.evaluate(() => localStorage.getItem('meowsic-e2e-private'));
   const cookies = await B.ctx.cookies();
   check(left === null && !cookies.some((c) => c.name === 'CF_Authorization'), 'Sign out cleared the device (storage + sign-in cookie)');
+  // 7. a sheet page over 2 MB (the Worker hashes only small pages): add.js sends each page's SHA-256 (sha256.js)
+  const bigPng = noisyPng(1000, 900).toString('base64');
+  const big = await A.page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const file = new File([bytes], 'big-page.png', { type: 'image/png' });
+    const form = () => { const fd = new FormData(); fd.append('files', file); fd.append('title', 'E2E big sheet'); fd.append('tags', '[]'); fd.append('last_modified', JSON.stringify([Date.now()])); return fd; };
+    const bare = await fetch('/api/sheets', { method: 'POST', body: form() });
+    const { filesShaHeaders } = await import('/js/sha256.js');
+    const r = await fetch('/api/sheets', { method: 'POST', body: form(), headers: await filesShaHeaders([file]) });
+    const body = await r.json();
+    const back = r.ok ? await (await fetch(`/api/items/${body.item.id}/pages/1`)).arrayBuffer() : new ArrayBuffer(0);
+    return { size: file.size, bare: bare.status, status: r.status, pages: body.item?.pages, back: back.byteLength };
+  }, bigPng);
+  check(big.size > 2 * 1024 * 1024 && big.bare === 428 && big.status === 201 && big.pages === 1 && big.back === big.size,
+    `a ${(big.size / 1048576).toFixed(1)} MB page: 428 without its SHA-256, 201 with the app's X-Files-Sha256, the same bytes back (${JSON.stringify(big)})`);
+  const addSrc = await A.page.evaluate(async () => (await (await fetch('/js/views/add.js')).text()).includes('filesShaHeaders'));
+  check(addSrc, 'Add sheet music (add.js) sends the pages\' SHA-256s in the cloud');
+
+  // 8. the admin badge: pending access requests + new devices, links to /admin; hidden on 403 / failure
+  sql(`INSERT INTO access_requests(id, email, at, nonce) VALUES ('req-e2e-1', 'someone@example.com', ${Date.now()}, 'n1'), ('req-e2e-2', 'other@example.com', ${Date.now()}, 'n2')`);
+  const api = await A.page.evaluate(async () => (await fetch('/api/admin/badge')).json());
+  await A.page.goto(`${base}/#/library`, { waitUntil: 'networkidle0' });
+  await A.page.reload({ waitUntil: 'networkidle0' });
+  const badge = await A.page.waitForFunction((n) => { const a = document.getElementById('admin-badge'); return a && !a.hidden && a.textContent.includes(String(n)) ? { text: a.textContent, href: a.getAttribute('href') } : false; },
+    { timeout: 10000 }, api.total).then((h) => h.jsonValue()).catch(() => null);
+  check(api.requests === 2 && badge?.href === '/admin', `the admin badge shows ${api.total} new (2 requests + ${api.newDevices} new devices) and links to /admin (${JSON.stringify(badge)})`);
+  await A.page.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); }); // the SW's fetches skip interception
+  await A.page.setRequestInterception(true);
+  const deny = (r) => (r.url().endsWith('/api/admin/badge') ? r.respond({ status: 403, contentType: 'application/json', body: '{"detail":"admins only"}' }) : r.continue());
+  A.page.on('request', deny);
+  await A.page.reload({ waitUntil: 'networkidle0' });
+  await new Promise((r) => setTimeout(r, 800));
+  const hidden = await A.page.evaluate(() => { const a = document.getElementById('admin-badge'); return !a || a.hidden ? true : a.outerHTML; });
+  check(hidden === true, `the badge is hidden when /api/admin/badge answers 403 (${hidden})`);
+  A.page.off('request', deny);
+  await A.page.setRequestInterception(false);
   check(cspErrors.length === 0, `no CSP violations in the app (${cspErrors.slice(0, 2).join(' | ')})`);
 }
 
