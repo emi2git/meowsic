@@ -14,7 +14,7 @@ the new lengths are kept unless notationally wrong), ties and slurs checked (fix
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 OPS = ('even',)
 

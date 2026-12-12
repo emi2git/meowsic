@@ -25,7 +25,7 @@ import math
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 OPS = ('tempo', 'rescale')
 TYPES = ['1024th', '512th', '256th', '128th', '64th', '32nd', '16th', 'eighth', 'quarter', 'half', 'whole', 'breve', 'long', 'maxima']

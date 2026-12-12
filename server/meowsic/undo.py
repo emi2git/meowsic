@@ -27,7 +27,7 @@ Step ops (see record_undo for how they are written):
   pages    {id, title, n, order, deleted, starts, after}  Organize pages: reordered / deleted -> back (deleted pages from .history)
   reviewed {id, title, on}         Organize pages: "This is a complete song" -> the other way
   credit   {id, title, old: {artist|source}, new, files: [{file, history, sha}]}  credited to Meowsic / credits updated (items.refresh_credit) -> back (creditfix.undo_step)
-  musicxml {id, title, file, before, beforeSha, afterSha}  Fit lyrics saved into the score -> the file before, from .history (lyricsedit.undo_musicxml)
+  musicxml {id, title, file, before, beforeSha, afterSha}  Fit lyrics saved into the score -> the file before, from .history (lyrics_api.undo_musicxml)
 Jobs (job table) are rolled back here too: a running one is stopped (cancelled), and what it made goes to the Trash.
 """
 import json
@@ -398,7 +398,7 @@ def _vocal(c, cf, s, mode):  # Make it sing -> the earlier take (voice.py)
 
 
 def _musicxml(c, cf, s, mode):  # Fit lyrics -> the MusicXML before (lyricsedit.py)
-    from .lyricsedit import undo_musicxml
+    from .lyrics_api import undo_musicxml
     return undo_musicxml(c, cf, s, mode)
 
 

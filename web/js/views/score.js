@@ -9,6 +9,7 @@ import { ScorePlayer, VoicePlayer } from '../audio.js';
 import { chordEvents } from '../chordplay.js';
 import { savedParts, saveParts, effectiveMuted, handsHtml, handsClick } from '../hands.js';
 import { scoreEditor } from './scoreeditor.js';
+import { post as editPost } from './editnotes.js';
 import { checkBadge } from './checkbars.js';
 import { incompleteBars, barFixSheet, fixBarOp } from '../incomplete.js';
 import { InkLayer } from './annotate.js';
@@ -272,9 +273,8 @@ export function scoreBody(root, it, { perform = false } = {}) {
     const b = e.detail, how = await barFixSheet(b);
     if (!how) return;
     try {
-      const r = await fetch(`/api/items/${encodeURIComponent(it.id)}/editnotes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ops: [fixBarOp(b, how)], mode: 'this' }) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'Could not fix the bar');
+      // the Mac's editnotes route, or the browser engine in engine mode 'browser' (editnotes.js post)
+      const j = await editPost(`/items/${encodeURIComponent(it.id)}/editnotes`, { ops: [fixBarOp(b, how)], mode: 'this' }, { item: it });
       const was = store.get(it.id);
       if (was && j.item) Object.assign(was, { updatedAt: j.item.updatedAt, musicxmlOriginal: j.item.musicxmlOriginal });
       await loadReal(); makePlayer(); await render();

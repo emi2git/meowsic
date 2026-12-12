@@ -12,7 +12,7 @@ After it the bars are tidied (barnorm), accidentals written where the bar needs 
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 OPS = ('shift',)
 

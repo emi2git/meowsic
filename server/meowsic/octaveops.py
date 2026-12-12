@@ -22,7 +22,7 @@ singing, Hands, chords and every other reader of <pitch> stay the same.
 import xml.etree.ElementTree as ET
 from fractions import Fraction as Fr
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 OPS = ('ottava',)
 SHIFTS = {8: ('8', 'down'), -8: ('8', 'up'), 15: ('15', 'down'), -15: ('15', 'up')}  # 8va: written an octave lower ("down")

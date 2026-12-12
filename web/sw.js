@@ -3,7 +3,10 @@
 // Saved copies are kept tidy: one copy per URL path (the newest ?v=), an index in IndexedDB with the
 // size and last use of each, a size cap (least recently used go first), and a clean-up the app asks
 // for after each sync with the Mac (items the Mac no longer has). The app shell is never touched.
-const SHELL = 'meowsic-shell-v68', DATA = 'meowsic-data-v1';
+const SHELL = 'meowsic-shell-v69', DATA = 'meowsic-data-v1';
+// the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
+// then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
+const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';
 const SHELL_FILES = ['./', 'index.html', 'css/app.css', 'css/photoimport.css', 'css/completeinfo.css', 'css/manage.css', 'css/beta.css', 'css/midiedit.css', 'css/lyricmode.css', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png', 'vendor/osmd.min.js'];
 const MB = 1024 * 1024, DEFAULT_CAP = 1024 * MB;
 
@@ -11,7 +14,7 @@ const MB = 1024 * 1024, DEFAULT_CAP = 1024 * MB;
 self.addEventListener('install', (e) => e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 // activate: every other cache goes (older shells, anything unknown), so an old shell can never be served again
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
-  .then((keys) => Promise.all(keys.filter((k) => k !== SHELL && k !== DATA).map((k) => caches.delete(k))))
+  .then((keys) => Promise.all(keys.filter((k) => k !== SHELL && k !== DATA && k !== PYODIDE).map((k) => caches.delete(k))))
   .then(() => self.clients.claim())));
 const NAV_TIMEOUT = 4000; // a page load waits this long for the Mac before the saved shell is used
 
@@ -151,6 +154,12 @@ self.addEventListener('fetch', (e) => {
         e.waitUntil(touch(hit));
         return r;
       }));
+    return;
+  }
+  // Pyodide: cache first (big, never changes under one name)
+  if (url.pathname.includes(PYODIDE_PATH)) {
+    e.respondWith(caches.open(PYODIDE).then(async (c) => (await c.match(e.request, { ignoreSearch: true }))
+      || fetch(e.request).then((r) => { if (r.ok && r.status === 200) e.waitUntil(c.put(e.request, r.clone()).catch(() => {})); return r; })));
     return;
   }
   // the page itself: network first, so a running Mac always wins; the saved shell (this version's only) after

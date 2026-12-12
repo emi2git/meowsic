@@ -9,7 +9,7 @@ staff (bars, key, time, repeats, chord names …) run as before (on the piano pa
 A score with one part is unchanged (plain refs, no `part`)."""
 import xml.etree.ElementTree as ET
 
-from fastapi import HTTPException
+from .errors import HTTPException
 
 REF_PART = 100000
 
