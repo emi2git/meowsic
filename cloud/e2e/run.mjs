@@ -4,13 +4,13 @@
 // change with If-Match (and see a stale save get 412) → open the score → a second device (iPhone) triggers exactly
 // one captured new-device alert → the admin dashboard shows both devices. Everything is cleaned up at the end.
 //   cd cloud && npm run e2e        (SHOTS=<dir> keeps screenshots)
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import zlib from 'node:zlib';
 import { randomFillSync } from 'node:crypto';
 import puppeteer from 'puppeteer-core';
-import { CHROME, ADMIN, MAC_UA, IPHONE_UA, counts, check, freePort, devVars, freshD1, jwt, makePng, XML, wrangler, startWorker, stopGroup } from './lib.mjs';
+import { CLOUD, CHROME, ADMIN, MAC_UA, IPHONE_UA, counts, check, freePort, devVars, freshD1, jwt, makePng, XML, wrangler, startWorker, stopGroup } from './lib.mjs';
 
 const cspErrors = [];
 // a short tune for the engine features: a staccato note (Simple piano), bar 2 waiting for a check, a C major chord
@@ -85,10 +85,16 @@ async function main() {
     });
     await page.goto(`${base}/request-access`, { waitUntil: 'networkidle0' });
     await page.waitForSelector('#turnstile[data-key]', { timeout: 10000 }).catch(() => {});
-    check(await page.$eval('#turnstile', (e) => e.dataset.key) === '1x00000000000000000000AA', 'Chrome: the widget is rendered with the site key');
+    // the static key file (web/request-access/key.json, git-ignored, made at setup) wins over the Worker's dev key
+    const keyFile = join(CLOUD, '..', 'web', 'request-access', 'key.json');
+    const wantKey = existsSync(keyFile) ? JSON.parse(readFileSync(keyFile, 'utf8')).siteKey : '1x00000000000000000000AA';
+    check(await page.$eval('#turnstile', (e) => e.dataset.key) === wantKey, `Chrome: the widget is rendered with the site key (${existsSync(keyFile) ? 'key.json' : 'from the Worker'})`);
     await page.type('input[name=email]', 'asker@example.com');
-    await Promise.all([page.waitForNavigation(), page.click('button[type=submit]')]);
-    check((await page.content()).includes('If this address can be invited'), 'Chrome: the form posts to the Worker and gets the uniform reply');
+    let navigated = false;
+    page.once('framenavigated', (f) => { if (f === page.mainFrame()) navigated = true; });
+    await page.click('button[type=submit]');
+    const said = await page.waitForFunction(() => document.getElementById('ra-msg')?.textContent || false, { timeout: 10000 }).then((h) => h.jsonValue()).catch(() => '');
+    check(said.includes('If this address can be invited') && !navigated, 'Chrome: the form is sent with fetch and the uniform reply shows on the page (a refresh sends nothing again)');
     check(errs.length === 0, `request page: no CSP errors${errs.length ? ': ' + errs[0] : ''}`);
     const rows = sql("SELECT COUNT(*) AS n FROM access_requests WHERE email='asker@example.com'");
     check(rows[0].n === 1, 'the request is stored once');
@@ -156,6 +162,16 @@ async function main() {
   await A.page.goto(`${base}/#/item/${sc.id}`, { waitUntil: 'networkidle0' });
   await A.page.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).catch(() => {});
   await shot(A.page, '3-score');
+  // Play: the iOS unlock clip (audio.js mediaUnlock) is a blob: URL; a data: clip is refused by media-src (silent iOS)
+  await A.page.evaluate(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(`${e.violatedDirective} ${e.blockedURI}`)); });
+  await A.page.click('#sc-play');
+  await new Promise((r) => setTimeout(r, 1500));
+  const playCsp = await A.page.evaluate(() => { const v = window.__csp; document.querySelector('#sc-play')?.click(); return v; });
+  const cspBefore = cspErrors.length;
+  const control = await A.page.evaluate(async () => { const n = window.__csp.length; new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=').play().catch(() => {}); await new Promise((r) => setTimeout(r, 500)); return window.__csp.length - n; });
+  await new Promise((r) => setTimeout(r, 200));
+  cspErrors.splice(cspBefore); // the control's own (expected) violation
+  check(playCsp.length === 0 && control === 1, `Play: no CSP violation (${playCsp.join(', ') || 'none'}; a data: clip would be refused: ${control})`);
   const acts = await A.page.evaluate(async () => (await (await fetch('/api/activity')).json()).filter((a) => a.type === 'edit-notes').length);
   check(acts === 1, 'the save is in Activities with an Undo');
 
@@ -179,6 +195,27 @@ async function main() {
     check(!lock, 'the edit session ended after Save');
   }
   await shot(A.page, '3b-edited');
+  // another device has Edit notes open on this score (a live session with a draft): "being edited on another device",
+  // never the Restore / Discard sheet
+  await A.page.evaluate(async (id) => {
+    const h = { 'Content-Type': 'application/json' };
+    await fetch(`/api/items/${id}/editsession`, { method: 'POST', headers: h, body: JSON.stringify({ session: 'other-device-1' }) });
+    await fetch(`/api/items/${id}/editnotes/draft`, { method: 'POST', headers: h, body: JSON.stringify({ session: 'other-device-1', ops: [{ op: 'pitch', refs: ['x'], by: 1 }], n: 1 }) });
+  }, sc.id);
+  await A.page.goto(`${base}/#/item/${sc.id}`, { waitUntil: 'networkidle0' });
+  await A.page.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).catch(() => {});
+  await A.page.evaluate(() => document.querySelector('.save-note')?.remove()); // the Save's note from before
+  await A.page.click('#sc-edit');
+  const other = await A.page.waitForFunction(() => { const t = document.querySelector('.save-note')?.textContent || ''; return /another device/.test(t) ? t : false; }, { timeout: 90000 }).then((h) => h.jsonValue()).catch(() => '');
+  const restoreSheet = await A.page.evaluate(() => !!document.querySelector('.np-restore'));
+  check(/being edited on another device \(since \d\d:\d\d\)/.test(other) && !restoreSheet && !(await A.page.$('.notes-panel')), `Edit notes: another device's open editor is "being edited on another device" (${other.slice(0, 90)})`);
+  const locked = await A.page.evaluate(async (id) => (await (await fetch(`/api/items/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"title":"x"}' })).json()).detail, sc.id);
+  check(/opened (just now|\d+ min ago)/.test(locked) && !/UTC/.test(locked), `the 423 text gives no UTC time (${locked.slice(0, 70)})`);
+  await A.page.evaluate(async (id) => {
+    await fetch(`/api/items/${id}/editsession/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: 'other-device-1' }) });
+    await fetch(`/api/items/${id}/editnotes/draft`, { method: 'DELETE' });
+    document.querySelector('.save-note')?.remove();
+  }, sc.id);
 
   // 3c. Simple piano, Check bars, lyrics by hand and chords from notes run in the browser engine too (engine/local.js):
   // each saves with GET + ETag → PUT + If-Match, an Activities row of its own (24 h Undo); none reaches the Worker's 501
@@ -344,6 +381,95 @@ async function main() {
   check(hidden === true, `the badge is hidden when /api/admin/badge answers 403 (${hidden})`);
   A.page.off('request', deny);
   await A.page.setRequestInterception(false);
+
+  // 9. a normal user (not admin): no /api/admin/badge call; the Mac-only screens say "needs the Mac app"; no Import
+  // backup, Clean up now or Keyboard; the cloud wording (not "the Mac")
+  sql("INSERT OR IGNORE INTO users(email, role, status, created_at, note) VALUES ('member@example.com', 'user', 'active', 0, 'e2e')");
+  const memberCtx = await browser.createBrowserContext();
+  const M = await memberCtx.newPage();
+  await M.setUserAgent(MAC_UA); await M.setViewport({ width: 1200, height: 860 });
+  await memberCtx.setCookie({ name: 'CF_Authorization', value: jwt('member@example.com'), domain: 'localhost', path: '/', httpOnly: true });
+  M.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) cspErrors.push(m.text().slice(0, 160)); });
+  const asked = [];
+  M.on('request', (q) => { if (q.url().includes('/api/admin/')) asked.push(q.url()); });
+  await M.goto(`${base}/#/library`, { waitUntil: 'networkidle0' });
+  await new Promise((r) => setTimeout(r, 600));
+  const ui = await M.evaluate(() => ({ kb: !!document.querySelector('#side a[href="#/beta/keyboard"]'), badge: !!document.getElementById('admin-badge') }));
+  await M.goto(`${base}/#/settings`, { waitUntil: 'networkidle0' });
+  const st = await M.evaluate(() => ({ head: document.querySelector('.settings .card h2')?.textContent.trim(), imp: !!document.querySelector('#st-import'), text: document.querySelector('.settings')?.textContent || '' }));
+  await M.goto(`${base}/#/manage`, { waitUntil: 'networkidle0' });
+  const mg = await M.evaluate(() => ({ msg: document.querySelector('#mg-maconly')?.textContent || '', cards: [...document.querySelectorAll('.mg-card h2')].map((h) => h.textContent) }));
+  await M.goto(`${base}/#/manage/pages`, { waitUntil: 'networkidle0' });
+  const fix = await M.evaluate(() => document.querySelector('#mg-maconly')?.textContent || '');
+  await M.goto(`${base}/#/activity`, { waitUntil: 'networkidle0' });
+  const clean = await M.evaluate(() => !!document.querySelector('#ac-clean'));
+  check(asked.length === 0 && !ui.badge, `a normal user never calls /api/admin (${asked.length})`);
+  check(!ui.kb && st.head === 'Cloud connection' && !st.imp && !/Mac connection/.test(st.text) && !clean, `cloud: no Keyboard, Import backup or Clean up now; Settings says "Cloud connection" (${JSON.stringify({ ...st, text: undefined, clean })})`);
+  check(/need the Mac app/.test(mg.msg) && mg.cards.join() === 'Trash' && /need the Mac app/.test(fix), `cloud: Manage library says what needs the Mac app, only Trash is offered (${mg.cards.join()})`);
+  // 10. Add sheet music in the cloud: photos only; a sheet already in the library says why ("Added 0 sheets" never
+  // hides it, a 409 detail object is its message); storage full: one period
+  const pngPath = join(tmp, 'dup.png'); writeFileSync(pngPath, makePng());
+  const addOne = async () => {
+    await M.goto(`${base}/#/add-sheets`, { waitUntil: 'networkidle0' });
+    const inp = await M.waitForSelector('#files', { timeout: 10000 });
+    const accept = await M.$eval('#files', (e) => e.accept);
+    await inp.uploadFile(pngPath);
+    await M.waitForFunction(() => { const b = document.querySelector('#rv-add'); return b && !b.disabled; }, { timeout: 10000 });
+    await M.click('#rv-add');
+    const t = await M.waitForFunction(() => { const e = document.querySelector('#toast'); return e && !e.hidden && /Added|Not added|Nothing/.test(e.textContent) ? e.textContent : false; }, { timeout: 15000 }).then((h) => h.jsonValue()).catch(() => '');
+    return { accept, t };
+  };
+  const dup = await addOne();
+  check(dup.accept === 'image/*' && /^Not added — Dup: These pages are already in the library\.$/.test(dup.t), `Add sheet music: images only; a page already in the library says so (${JSON.stringify(dup)})`);
+  const had = sql('SELECT bytes FROM r2_stored WHERE id=1')[0].bytes;
+  sql('UPDATE r2_stored SET bytes=7000000000 WHERE id=1');
+  writeFileSync(pngPath, makePng(240, 320, 37));
+  const full = await addOne();
+  sql(`UPDATE r2_stored SET bytes=${had} WHERE id=1`);
+  check(/^Not added — Dup: Meowsic's file storage is full .*ask the admin\.$/.test(full.t) && !/\.\./.test(full.t), `storage full: the 507 text, one period (${full.t})`);
+  // 11. a used-up read budget at start: the notice shows (it was sent before app.js listened)
+  const month = new Date().toISOString().slice(0, 7);
+  const usedB = sql(`SELECT class_b FROM r2_usage WHERE month='${month}'`)[0]?.class_b ?? 0;
+  sql(`INSERT INTO r2_usage(month, class_a, class_b) VALUES ('${month}', 0, 4000000) ON CONFLICT(month) DO UPDATE SET class_b=4000000`);
+  await M.goto(`${base}/#/library`, { waitUntil: 'networkidle0' });
+  await M.reload({ waitUntil: 'domcontentloaded' }); // a fresh start (a hash change alone would not reload)
+  const notice = await M.waitForFunction(() => { const e = document.querySelector('#toast'); return e && !e.hidden && /budget of file reads/.test(e.textContent) ? e.textContent : false; }, { timeout: 10000 }).then((h) => h.jsonValue()).catch(() => '');
+  sql(`UPDATE r2_usage SET class_b=${usedB} WHERE month='${month}'`);
+  check(!!notice, `the read budget at its cap: the start notice shows (${notice.slice(0, 60)})`);
+  // 12. the member is removed: the open app says "Access removed"; a reload (through the app's service worker) shows
+  // the 403 at once and the device is wiped (storage, saved library, service worker, sign-in cookie)
+  await M.waitForFunction(() => navigator.serviceWorker.controller, { timeout: 15000 }).catch(() => {});
+  if (!(await M.evaluate(() => !!navigator.serviceWorker.controller))) await M.reload({ waitUntil: 'networkidle0' });
+  await M.goto(`${base}/#/item/${sc.id}`, { waitUntil: 'networkidle0' });
+  await M.waitForFunction(() => document.querySelectorAll('#osmd svg').length > 0, { timeout: 20000 }).catch(() => {});
+  const had2 = await M.evaluate(async () => ({ ctl: !!navigator.serviceWorker.controller, caches: (await caches.keys()).length, ls: localStorage.length }));
+  sql("UPDATE users SET status='revoked' WHERE email='member@example.com'");
+  await M.evaluate(async () => { location.hash = '#/library'; await (await import('/js/store.js')).store.resync(); });
+  const banner = await M.waitForFunction(() => { const b = document.getElementById('conn-banner'); return b && !b.hidden ? b.textContent : false; }, { timeout: 5000 }).then((h) => h.jsonValue()).catch(() => '');
+  check(/^Access removed — Access for this account was removed\.Reload$/.test(banner), `the open app says access was removed (${banner})`);
+  const t0 = Date.now();
+  const rr = await M.reload({ waitUntil: 'load', timeout: 15000 }).catch(() => null);
+  await new Promise((r) => setTimeout(r, 1500));
+  const gone = await M.evaluate(async () => ({ text: document.body.innerText, caches: (await caches.keys()).length, ls: localStorage.length, sw: (await navigator.serviceWorker.getRegistrations()).length })).catch(() => null);
+  const ck = (await memberCtx.cookies()).map((c) => c.name);
+  check(had2.ctl && had2.caches > 0 && had2.ls > 0 && rr?.status() === 403 && Date.now() - t0 < 10000 && /Access for this account was removed/.test(gone?.text || '')
+    && gone.caches === 0 && gone.ls === 0 && gone.sw === 0 && !ck.includes('CF_Authorization'), `a revoked user's reload: the 403 page at once, the device wiped (${JSON.stringify({ before: had2, status: rr?.status(), ms: Date.now() - t0, ...gone, text: undefined, cookies: ck })})`);
+  await memberCtx.close();
+  // 13. self-update: the page carries the shell /api/health says; a page on an older shell reloads itself once
+  await A.page.goto(`${base}/#/library`, { waitUntil: 'networkidle0' });
+  await A.page.reload({ waitUntil: 'networkidle0' });
+  const upd = await A.page.evaluate(async () => {
+    const h = await (await fetch('/api/health')).json();
+    const u = await import('/js/update.js');
+    const same = { meta: document.querySelector('meta[name="meowsic-build"]').content, shell: h.shell, build: { ...u.build } };
+    u.build.shell = 'meowsic-shell-v1'; // as if this page were an old Home Screen copy
+    sessionStorage.removeItem('meowsic-reloaded-for');
+    u.check();
+    return same;
+  });
+  const reloaded = await A.page.waitForFunction(() => window.__meowsicReloading !== true && sessionStorage.getItem('meowsic-reloaded-for'), { timeout: 20000 }).then((h) => h.jsonValue()).catch(() => null);
+  check(/^meowsic-shell-v\d+$/.test(upd.shell) && upd.meta === upd.shell && upd.build.shell === upd.shell && reloaded?.startsWith(upd.shell),
+    `self-update: index.html says ${upd.meta}, health ${upd.shell}; an older page reloads for it (${reloaded})`);
   check(cspErrors.length === 0, `no CSP violations in the app (${cspErrors.slice(0, 2).join(' | ')})`);
 }
 

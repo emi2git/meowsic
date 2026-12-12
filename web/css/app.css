@@ -117,6 +117,14 @@ progress { width: 100%; height: 8px; accent-color: var(--acc); }
 .top .help-link svg { width: 18px; height: 18px; }
 .top .help-link:hover { background: color-mix(in srgb, var(--acc) 8%, transparent); }
 .side-foot { margin-top: auto; padding: 12px 10px 0; display: flex; gap: 8px; align-items: center; color: var(--ok); font-size: 13px; font-weight: 600; }
+/* a short window (iPad landscape 1024×768): the entries sit closer and the connection line stays in view at the foot */
+@media (max-height: 820px) {
+  .side { gap: 3px; }
+  .side .nav { min-height: 34px; padding-top: 5px; padding-bottom: 5px; }
+  .side h3 { margin-top: 10px; }
+  .side .brand { padding-bottom: 6px; }
+  .side-foot { position: sticky; bottom: calc(-14px - env(safe-area-inset-bottom)); background: var(--bg2); padding-bottom: calc(10px + env(safe-area-inset-bottom)); margin-bottom: calc(-14px - env(safe-area-inset-bottom)); }
+}
 .tabbar { display: none; }
 
 /* ---------- top bars ---------- */
@@ -189,7 +197,7 @@ progress { width: 100%; height: 8px; accent-color: var(--acc); }
 .modal p { margin: 0; }
 .modal form { display: flex; flex-direction: column; gap: 10px; }
 .modal form.row { flex-direction: row; }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+.modal-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 4px; }
 .list-pick { display: flex; flex-direction: column; gap: 4px; max-height: 50dvh; overflow-y: auto; }
 .list-pick button { justify-content: flex-start; border-color: var(--line); min-height: 48px; }
 .list-pick button span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }

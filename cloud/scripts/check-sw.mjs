@@ -2,6 +2,7 @@
 //   - /api/admin/* and /api/me: never saved, never answered from a saved copy (the browser fetches them itself)
 //   - a saved API answer is served only on a real network failure (offline, or a TypeError without a redirect)
 //   - 401 / 403 / a redirect that leaves the origin (expired Access session): the saved copies are wiped
+//   - a page load answered 401 / 403 passes through (never the saved shell); the shell and data caches go
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,10 +35,11 @@ function scope() {
   const self = { addEventListener: (t, fn) => { listeners[t] = fn; }, navigator: { onLine: true }, registration: { scope: ORIGIN + '/' }, skipWaiting() {}, clients: { claim() {} } };
   const ctx = vm.createContext({ self, caches, fetch, indexedDB, location: { origin: ORIGIN }, Request, Response, Headers, URL, Blob, setTimeout, clearTimeout, console, Promise, JSON });
   vm.runInContext(SRC, ctx);
-  async function get(path) {
+  async function get(path, { navigate = false } = {}) {
     const waits = [];
     let answer, answered = false;
-    const e = { request: new Request(ORIGIN + path), respondWith(p) { answered = true; answer = p; }, waitUntil(p) { waits.push(p); } };
+    const request = navigate ? { url: ORIGIN + path, method: 'GET', mode: 'navigate' } : new Request(ORIGIN + path);
+    const e = { request, respondWith(p) { answered = true; answer = p; }, waitUntil(p) { waits.push(p); } };
     listeners.fetch(e);
     const r = answered ? await answer.catch((err) => ({ thrown: err })) : null;
     await Promise.allSettled(waits);
@@ -110,8 +112,26 @@ for (const n of [401, 403]) {
   check(r.status === 503, `${n}: no saved copy afterwards`);
 }
 
-// 6. the shell version moved on (a changed sw.js must reach the devices)
-check(/meowsic-shell-v(\d+)/.test(SRC) && Number(SRC.match(/meowsic-shell-v(\d+)/)[1]) >= 72, 'SW version bumped (v72+)');
+// 6. a page load answered 401 / 403 (the cloud: a removed user or a revoked device) passes through unchanged, never
+// the saved shell, and the saved library + shell are wiped (the page shows the 403; its own script wipes the rest)
+for (const n of [401, 403]) {
+  s.net.next = [() => new Response('<html>app</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })];
+  ({ r } = await s.get('/', { navigate: true }));
+  check(r.status === 200 && (await s.caches.keys()).some((k) => /^meowsic-shell-v/.test(k)), `navigation ${n}: the shell is saved first`);
+  s.net.next = [ok200({ items: [5] })]; await s.get('/api/library');
+  s.net.next = [() => new Response('<html>Access for this account was removed.</html>', { status: n, headers: { 'Content-Type': 'text/html' } })];
+  ({ r } = await s.get('/', { navigate: true }));
+  check(r.status === n && /removed/.test(await r.text()), `navigation ${n}: the answer as is, not the saved shell`);
+  check(!(await s.caches.keys()).some((k) => /^meowsic-shell-v/.test(k)) && (await s.data()).length === 0, `navigation ${n}: the saved shell and data are wiped`);
+}
+// a server error (5xx) on a page load still gets the saved shell (the Mac restarting)
+s.net.next = [() => new Response('<html>app</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })]; await s.get('/', { navigate: true });
+s.net.next = [status(502)];
+({ r } = await s.get('/', { navigate: true }));
+check(r.status === 200 && /app/.test(await r.text()), 'navigation 502: the saved shell');
+
+// 7. the shell version moved on (a changed sw.js must reach the devices)
+check(/meowsic-shell-v(\d+)/.test(SRC) && Number(SRC.match(/meowsic-shell-v(\d+)/)[1]) >= 73, 'SW version bumped (v73+)');
 
 console.log(`check-sw: ${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

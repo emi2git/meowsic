@@ -20,7 +20,7 @@ export function paintBadge() {
 }
 
 async function ask(force = false) {
-  if (!store.cloud || busy || document.hidden) return;
+  if (!store.cloud || !store.user?.admin || busy || document.hidden) return; // a normal user never asks (no 403 each load)
   if (!force && Date.now() - last < EVERY) return;
   busy = true; last = Date.now();
   try {

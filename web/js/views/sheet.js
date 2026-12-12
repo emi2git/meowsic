@@ -273,7 +273,7 @@ export function sheetTools(it, view) {
   if (store.mode !== 'server' || it.book) return [];
   const org = `#/manage/pages/${encodeURIComponent(it.id)}`;
   return [
-    ...(it.pageFiles?.length ? [{ label: 'Edit pages…', icon: 'edit', run: () => go(`${org}?back=item`) },
+    ...(it.pageFiles?.length && !store.cloud ? [{ label: 'Edit pages…', icon: 'edit', run: () => go(`${org}?back=item`) },
       { label: 'Crop page…', icon: 'edit', run: () => go(`${org}/crop/${view?.page || 1}?back=item`) }] : []),
     { label: 'Make a score…', icon: 'wave', run: () => makeScore(it) },
   ];

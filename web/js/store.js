@@ -25,9 +25,24 @@ const ls = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch 
 // a fetch that gives up after ms (AbortSignal.timeout is missing on older iOS)
 const timed = (url, ms, opts = {}) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t)); };
 // does the Mac answer? (never from the service worker's cache: sw.js leaves /api/health alone)
+let bootNotice = ''; // health.notice at start: app.js shows it (store.takeBootNotice) once it listens
 let health = {}; // the last /api/health answer (cloud: the Cloudflare Worker says {ok, cloud: true})
 async function ping() {
-  try { const h = await timed('/api/health', 4000, { cache: 'no-store' }); if (!h.ok) return false; health = await h.json(); return !!health.ok; } catch { return false; }
+  try {
+    const h = await timed('/api/health', 4000, { cache: 'no-store' });
+    if (!h.ok) { if (h.status === 401 || h.status === 403) { const b = await h.json().catch(() => ({})); if (b.auth) loseAccess(b.detail, b.auth); } return false; }
+    health = await h.json();
+    ls.set('meowsic-cloud', !!health.cloud); // offline, the app still knows it is the cloud version (its wording)
+    return !!health.ok;
+  } catch { return false; }
+}
+// the cloud: this user or device was removed by the admin, or the sign-in ran out (an API 401 / 403 with `auth`).
+// Said once, in the connection banner (conn.js), with Reload (a reload gets the Worker's page, which wipes the device).
+let accessLost = '', accessWhy = '';
+function loseAccess(msg, why = '') {
+  if (accessLost) return;
+  accessLost = String(msg || 'Your access to Meowsic was removed.'); accessWhy = String(why || '');
+  connSubs.forEach((f) => f(mode));
 }
 // Where score edits run (Edit notes): 'mac' = the Mac server's /api/items/{id}/editnotes (as always), 'browser' = the
 // same Python in this browser (web/js/engine/, Pyodide), the store keeping only MusicXML (GET + ETag, PUT + If-Match).
@@ -61,11 +76,12 @@ async function api(method, path, body, { queue = true } = {}) {
     }
     const r = await fetch('/api' + path, opts);
     if (r.headers.get('X-Meowsic-Offline')) throw new Error('offline'); // the service worker: no network and nothing cached
-    if (!r.ok) { const b = await r.json().catch(() => ({})); throw Object.assign(new Error(b.detail || `Request failed (${r.status})`), { status: r.status, budget: b.budget }); }
+    if (!r.ok) { const b = await r.json().catch(() => ({})); throw Object.assign(new Error(typeof b.detail === 'string' ? b.detail : b.detail?.message || `Request failed (${r.status})`), { status: r.status, budget: b.budget, auth: b.auth }); }
     return r.status === 204 ? null : r.json();
   } catch (e) {
     if (queue && !e.status) { const box = ls.get(OUTBOX) || []; box.push([method, path, body]); ls.set(OUTBOX, box); }
     if (e.status) console.warn('Meowsic:', e.message);
+    if (e.auth && (e.status === 401 || e.status === 403)) { loseAccess(e.message, e.auth); return null; }
     // the cloud version: a feature that still needs the Mac (501), a locked or changed score (423 / 412): say so
     // a used-up monthly file budget (the cloud's R2 meter: 507 storage / writes, 503 reads) too, and it is not "offline"
     if ([412, 423, 501].includes(e.status) || e.budget) dispatchEvent(new CustomEvent('meowsic-notice', { detail: e.message }));
@@ -90,7 +106,8 @@ async function boot() {
     if (await ping()) {
       mode = 'server';
       // the cloud says when a monthly file budget is used up (pages / audio can't open until it resets): say so once
-      if (health.notice) setTimeout(() => dispatchEvent(new CustomEvent('meowsic-notice', { detail: health.notice })), 0);
+      // (kept until app.js listens: this runs inside the module's top-level await, before app.js's listener exists)
+      if (health.notice) bootNotice = health.notice;
       await flushOutbox();
       db = await (await fetch('/api/backup', { cache: 'no-store' })).json();
       ls.set(CACHE, db);
@@ -290,12 +307,21 @@ export const store = {
 
   // backup
   exportJson() { return JSON.stringify(db, (k, v) => (k === 'lines' ? undefined : v), 1); },
-  importJson(text) { const d = JSON.parse(text); if (!Array.isArray(d.items)) throw new Error('This is not a Meowsic backup.'); db = d; send('POST', '/backup/import', d); hydrate(); changed(); },
+  importJson(text) { if (health.cloud) throw new Error('Import backup is not available in the cloud version.'); const d = JSON.parse(text); if (!Array.isArray(d.items)) throw new Error('This is not a Meowsic backup.'); db = d; send('POST', '/backup/import', d); hydrate(); changed(); },
   reset() { if (mode !== 'mock') return; db = buildMock(); hydrate(); changed(); },
 
   // where things come from
   get mode() { return mode; },
-  get cloud() { return !!health.cloud; },
+  get cloud() { return !!(health.ok ? health.cloud : ls.get('meowsic-cloud')); },
+  // where the library lives, for messages: 'the Mac' or (the cloud version) 'the server'
+  get where() { return this.cloud ? 'the server' : 'the Mac'; },
+  get accessLost() { return accessLost; },
+  // the sign-in ran out (Access session over): not removed, only signed out
+  get signedOut() { return /^(signed-out|no-token|bad-token)$/.test(accessWhy); },
+  loseAccess,
+  // the cloud's signed-in user {email, admin} (null on the Mac)
+  get user() { return health.user || null; },
+  takeBootNotice() { const n = bootNotice; bootNotice = ''; return n; },
   get engineMode() { return engineMode(); },
   get lastSync() { return lastSync; },
   get waiting() { return (ls.get(OUTBOX) || []).length; },

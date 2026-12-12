@@ -137,7 +137,7 @@ export function toast(msg, action) {
   el.hidden = false;
   if (action) el.querySelector('button').onclick = () => { el.hidden = true; action.run(); };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), action ? 6000 : 2600);
+  toastTimer = setTimeout(() => (el.hidden = true), action ? 6000 : Math.min(9000, Math.max(2600, String(msg).length * 50))); // long ones stay to be read
 }
 
 // ---------- sheet (modal) ----------

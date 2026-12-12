@@ -26,7 +26,7 @@ const d = decodeURIComponent;
 
 // [method, path, (ctx) => Response]; ctx = {request, env, ctx, m (match), user}
 const API = [
-  r('GET', '/api/health', async ({ env, user }) => json({ ok: true, cloud: true, data: 'cloud', sha: env.BUILD_SHA || '', serverSha: env.BUILD_SHA || '', shell: '', user: { email: user.email, admin: user.admin },
+  r('GET', '/api/health', async ({ request, env, user }) => json({ ok: true, cloud: true, data: 'cloud', sha: env.BUILD_SHA || '', serverSha: env.BUILD_SHA || '', shell: await shellName(request, env), user: { email: user.email, admin: user.admin },
     notice: r2Blocked(await r2Usage(env)) })), // the app shows `notice` (a used-up R2 budget) at start
   r('GET', '/api/backup', ({ env }) => lib.getBackup(env)),
   r('GET', '/api/items', ({ request, env }) => lib.listItems(request, env)),
@@ -154,7 +154,7 @@ const appCsp = (hashes, wasm = false) => `default-src 'self'; script-src 'self'$
 
 let htmlHashes = { etag: null, hashes: [] };
 async function inlineHashes(html, etag) {
-  if (etag && htmlHashes.etag === etag) return htmlHashes.hashes;
+  if (etag && htmlHashes.etag === etag && htmlHashes.hashes.length) return htmlHashes.hashes;
   const hashes = [];
   for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
     const dg = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m[1]));
@@ -164,6 +164,24 @@ async function inlineHashes(html, etag) {
   return hashes;
 }
 
+// What the app runs (web/js/update.js): the shell cache name from web/sw.js (e.g. meowsic-shell-v73) + BUILD_SHA (an
+// optional var: `wrangler deploy --var BUILD_SHA:$(git rev-parse --short HEAD)`). /api/health says it, and index.html
+// carries it in <meta name="meowsic-build">, so an open app or a Home Screen app on an older shell updates itself.
+let shellCache = '';
+export async function shellName(request, env) {
+  if (shellCache) return shellCache;
+  try {
+    const r = await env.ASSETS.fetch(new Request(new URL('/sw.js', request.url)));
+    shellCache = (await r.text()).match(/meowsic-shell-v\d+/)?.[0] || '';
+  } catch {}
+  return shellCache;
+}
+const stamp = async (html, request, env) => {
+  const shell = await shellName(request, env);
+  const v = `${shell} ${String(env.BUILD_SHA || '').replace(/[^\w.-]/g, '')}`.trim();
+  return shell ? html.replace('<meta name="meowsic-build" content="">', `<meta name="meowsic-build" content="${v}">`) : html;
+};
+
 function withHeaders(res, csp, extra = {}) {
   const h = new Headers(res.headers);
   for (const [k, v] of Object.entries({ ...BASE_HEADERS, ...extra })) h.set(k, v);
@@ -172,35 +190,57 @@ function withHeaders(res, csp, extra = {}) {
 }
 
 async function asset(request, env) {
-  const res = await env.ASSETS.fetch(request);
+  let res = await env.ASSETS.fetch(request);
+  // a page answered 304 (If-None-Match) has no body: its inline scripts' hashes (the CSP) need the HTML, so ask again
+  // without the condition (index.html is no-cache anyway); never a CSP without the hashes (blocked inline scripts)
+  if (res.status === 304 && /text\/html/.test(res.headers.get('content-type') || '') || (res.status === 304 && /(^|\/)$|\.html$/.test(new URL(request.url).pathname))) {
+    const h = new Headers(request.headers); h.delete('if-none-match'); h.delete('if-modified-since');
+    res = await env.ASSETS.fetch(new Request(request.url, { method: request.method, headers: h }));
+  }
   const type = res.headers.get('content-type') || '';
   // scripts get the app's policy too: a Web Worker (the Pyodide engine, web/js/engine/worker.js) runs under its own
   // script's CSP and needs 'wasm-unsafe-eval'; other assets get the strict one
   if (/javascript/.test(type)) return withHeaders(res, appCsp([], WASM_SCRIPTS.test(new URL(request.url).pathname)));
   if (!type.includes('text/html')) return withHeaders(res, CSP_JSON.replace("default-src 'none'", "default-src 'self'"));
-  const html = await res.text();
+  const html = await stamp(await res.text(), request, env);
   const hashes = await inlineHashes(html, res.headers.get('etag'));
   const h = new Headers(res.headers);
-  h.set('Cache-Control', 'no-cache');
+  h.set('Cache-Control', 'no-cache'); h.delete('Content-Length');
   return withHeaders(new Response(html, { status: res.status, headers: h }), appCsp(hashes));
 }
 
-function errorResponse(e, request) {
+// A removed user or a revoked device that loads a page: the app's copy on this device is wiped. Clear-Site-Data
+// "cache", "cookies" (the sign-in cookies, Access's too), and an inline script for the storage: localStorage, the
+// saved library (Cache Storage, IndexedDB) and the service worker. Not "storage" in the header: the app's service
+// worker passes the page load through (sw.js) and Chrome then waits for ever for the worker it is told to remove
+// (the reload hangs); the script does the same and also runs where Clear-Site-Data does not (older Safari).
+const WIPE_JS = "(async()=>{try{localStorage.clear();sessionStorage.clear()}catch(e){}try{for(const k of await caches.keys())await caches.delete(k)}catch(e){}"
+  + "try{for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister()}catch(e){}"
+  + "try{const n=new Set(['meowsic-saved','meowsic-editdrafts']);for(const d of (await indexedDB.databases?.())||[])n.add(d.name);for(const x of n)indexedDB.deleteDatabase(x)}catch(e){}})()";
+let wipeHash = '';
+async function wiped(r) {
+  wipeHash ||= 'sha256-' + btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(WIPE_JS)))));
+  const html = (await r.text()).replace('</main>', `</main><script>${WIPE_JS}</script>`);
+  const h = new Headers(r.headers);
+  h.set('Clear-Site-Data', '"cache", "cookies"'); h.set('Cache-Control', 'no-store');
+  h.set('Content-Security-Policy', `${CSP_PAGE}; script-src '${wipeHash}'`);
+  return new Response(html, { status: r.status, headers: h });
+}
+
+async function errorResponse(e, request) {
   const url = new URL(request.url);
   const wantsHtml = !url.pathname.startsWith('/api/') && (request.headers.get('accept') || '').includes('text/html');
-  // a removed user or a revoked device: a page load also wipes the app's copy on this device (Clear-Site-Data)
-  const wipe = (r) => { const h = new Headers(r.headers); h.set('Clear-Site-Data', '"cache", "cookies", "storage"'); h.set('Cache-Control', 'no-store'); return new Response(r.body, { status: r.status, headers: h }); };
   if (e instanceof AuthError) {
     if (wantsHtml) {
       const r = page('Meowsic', `<h1>Meowsic</h1><div class="card"><p>${esc(e.message)}</p><p><a href="/request-access">Request access</a></p></div>`, { status: e.status });
-      return e.reason === 'revoked' ? wipe(r) : r;
+      return e.reason === 'revoked' ? wiped(r) : r;
     }
     return json({ detail: e.message, auth: e.reason }, e.status);
   }
   if (e instanceof HttpError) {
     if (wantsHtml) {
       const r = page('Meowsic', `<h1>${e.status}</h1><div class="card"><p>${esc(typeof e.detail === 'string' ? e.detail : e.detail?.message || 'Error')}</p></div>`, { status: e.status });
-      return e.extra?.auth === 'device-revoked' ? wipe(r) : r;
+      return e.extra?.auth === 'device-revoked' ? wiped(r) : r;
     }
     return json({ detail: e.detail, ...e.extra }, e.status);
   }
@@ -375,7 +415,7 @@ export default {
     // R2 only through the meter (src/meter.js): every call counted, refused past the caps
     const { env, meter } = withMeter(rawEnv);
     try { return await handle(request, env, ctx); }
-    catch (e) { return withHeaders(errorResponse(e, request), CSP_JSON.replace("'none'; frame", "'none'; style-src 'unsafe-inline'; frame")); }
+    catch (e) { return withHeaders(await errorResponse(e, request), CSP_JSON.replace("'none'; frame", "'none'; style-src 'unsafe-inline'; frame")); }
     finally { try { await meter.settle(); } catch {} }
   },
   async scheduled(event, rawEnv, ctx) {

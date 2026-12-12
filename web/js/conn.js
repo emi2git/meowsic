@@ -4,19 +4,26 @@ import { store } from './store.js';
 
 const bar = document.createElement('div');
 bar.id = 'conn-banner'; bar.className = 'conn-banner'; bar.setAttribute('role', 'status'); bar.hidden = true;
-bar.innerHTML = '<span>Can’t reach the Mac — showing the saved copy. Pages you haven’t opened won’t show.</span><button type="button">Retry</button>';
+bar.innerHTML = '<span></span><button type="button">Retry</button>';
 document.body.append(bar);
-const btn = bar.querySelector('button');
+const btn = bar.querySelector('button'), txt = bar.querySelector('span');
 btn.onclick = async () => {
+  if (store.accessLost) return location.reload(); // the Worker's page: signs in again, or says access was removed
   btn.disabled = true; btn.textContent = 'Trying…';
   await store.retry();
   btn.disabled = false; btn.textContent = 'Retry';
+};
+const say = () => {
+  if (store.accessLost) { txt.textContent = `${store.signedOut ? 'Signed out' : 'Access removed'} — ${store.accessLost}`; if (!btn.disabled) btn.textContent = 'Reload'; bar.classList.add('lost'); return; }
+  txt.textContent = `Can’t reach ${store.where} — showing the saved copy. Pages you haven’t opened won’t show.`;
+  bar.classList.remove('lost');
 };
 
 // sit just under the open screen's top bar (each screen has its own), inside the main column
 export function placeBanner() {
   const main = document.getElementById('main');
-  bar.hidden = store.mode !== 'offline';
+  bar.hidden = store.mode !== 'offline' && !store.accessLost;
+  say();
   document.body.classList.toggle('conn-off', !bar.hidden);
   if (bar.hidden || !main) return;
   const m = main.getBoundingClientRect();
@@ -39,10 +46,10 @@ export async function markFailed(img) {
   img.classList.add('img-fail');
   const h = holder(img); if (!h) return;
   h.classList.add('img-failed');
-  h.dataset.fail = store.mode === 'offline' ? 'Can’t load this page — the Mac isn’t reachable' : '…';
+  h.dataset.fail = store.mode === 'offline' ? `Can’t load this page — ${store.where} isn’t reachable` : '…';
   if (store.mode === 'server') {
     const up = await store.checkConnection(); // one failed picture: is it the Mac or the page?
-    if (img.classList.contains('img-fail')) h.dataset.fail = up ? 'This page is missing' : 'Can’t load this page — the Mac isn’t reachable';
+    if (img.classList.contains('img-fail')) h.dataset.fail = store.accessLost ? 'Access removed' : up ? 'This page is missing' : `Can’t load this page — ${store.where} isn’t reachable`;
   }
 }
 export function markLoaded(img) {

@@ -72,7 +72,14 @@ describe('security review fixes', () => {
     await env.DB.prepare('UPDATE devices SET revoked_at=? WHERE id=?').bind(Date.now(), D5).run();
     const nav = await call('/', { as: 'gone5@example.com', device: D5, headers: { Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } });
     expect(nav.status).toBe(403);
-    expect(nav.headers.get('clear-site-data')).toContain('storage');
+    // cookies by the header; the storage by the page's own script (a "storage" header hangs a page load the app's
+    // service worker passes through), allowed by its hash only
+    expect(nav.headers.get('clear-site-data')).toContain('cookies');
+    expect(nav.headers.get('clear-site-data')).not.toContain('storage');
+    const navHtml = await nav.text();
+    expect(navHtml).toContain('localStorage.clear()');
+    expect(navHtml).toContain('unregister()');
+    expect(nav.headers.get('content-security-policy')).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'/);
     const so = await call('/signout', { as: 'gone5@example.com', device: D5, method: 'POST' });
     expect(so.status).toBe(303);
     expect(so.headers.get('clear-site-data')).toContain('storage');

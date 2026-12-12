@@ -22,8 +22,8 @@ Layout in DEST:
 Settings: --dest, else env MEOWSIC_BACKUP_DIR, else "backupDir" in ~/Library/Application Support/Meowsic/mac-cloud.json.
 Never pay (cloud/SETUP.md): every object download is one R2 Class B read. Before it downloads anything the backup
 lists R2 (Class A, 1 per 1000 objects), reads the Worker's meter (`GET /api/mac/backup/meter`), prints its plan
-(objects to download, Class B reads, the month's reads after it vs the cap) and refuses to run (exit 2) when the
-month's Class B would go past NEARLY (90 %) of Meowsic's cap. --max-reads N (default 50000) downloads at most N objects
+(objects to download, Class B reads, the month's reads after it vs the cap) and downloads no R2 object when the
+month's Class B would go past NEARLY (90 %) of Meowsic's cap: then it backs up the D1 tables only and says so. --max-reads N (default 50000) downloads at most N objects
 per run (the rest the next night: the backup is incremental).
 Log: ~/Library/Logs/Meowsic/backup.log (table names, counts, sizes: no row content). A failure notifies (macOS).
 """
@@ -150,7 +150,7 @@ def plan_text(p: dict) -> str:
          f"{p['classA']} list call(s) = Class A. Class B this month: {p['classBUsed']:,} -> {p['classBAfter']:,} of {p['classBCap']:,} "
          f"(refused above {p['refuseAbove']:,}).")
     if p['refused']:
-        t += ' REFUSED: the month\'s read budget is nearly used up (Cloudflare must never charge). Nothing downloaded; it runs again next month.'
+        t += ' REFUSED: the month\'s read budget is nearly used up (Cloudflare must never charge). No R2 file is downloaded (the D1 tables are still backed up); the files run again next month.'
     return t
 
 
@@ -230,9 +230,15 @@ def backup(dest: Path, keep: int, url=None, max_reads=MAX_READS) -> dict:
         plan = read_plan(meter, lst['todo'], lst['lists'], max_reads)
         print(plan_text(plan), file=sys.stderr)
         log.info('plan: %s', json.dumps(plan))
-        if plan['refused']: raise Fatal(plan_text(plan))
+        # near the read cap: the D1 tables are still backed up (no R2 read: rows come from D1); the R2 files wait
         d1 = dump_d1(cl, dest, day)
-        r2 = sync_r2(cl, dest, day, lst, plan['reads'])
+        if plan['refused']:
+            r2 = {'skipped': True, 'reason': 'the month\'s R2 read budget is nearly used up: D1 only this run; the files are copied again next month'}
+            print('Backed up D1 only: ' + r2['reason'] + '.', file=sys.stderr)
+            log.warning('D1 only: %s', r2['reason'])
+            notify('Meowsic cloud backup', 'Backed up the database (D1) only: the month\'s R2 read budget is nearly used up.')
+        else:
+            r2 = sync_r2(cl, dest, day, lst, plan['reads'])
         v = verify(dest, dest / 'd1' / day)
         if not v['ok']: raise RuntimeError(f'verify failed: {v}')
         pruned = prune(dest, keep)

@@ -17,8 +17,15 @@ import { editorView, cropView } from './pageeditor.js';
 import { api, head, plural, taps, thumb } from './managekit.js';
 import { what } from './activity.js';
 
+// the cloud version: Check suspect songs, Complete info and Fix pages (crop, edit pages) need the Mac's image work and
+// state tables (the Worker answers 501): one clear message instead of screens whose buttons would fail
+const MAC_ONLY = 'Check suspect songs, Complete info and Fix pages (edit or crop pages) need the Mac app. They are not in the cloud version.';
 export function manageView(main, ctx) {
   const [, sub, id, what, p] = ctx.parts;
+  if (store.cloud && ['review', 'info', 'pages'].includes(sub)) {
+    main.innerHTML = head({ title: { review: 'Check suspect songs', info: 'Complete info', pages: 'Fix pages' }[sub], sub: null, h: 'h1' }) + `<p class="mg-pad muted" id="mg-maconly">${MAC_ONLY}</p>`;
+    return;
+  }
   if (!sub) return hubView(main);
   if (sub === 'review') return reviewView(main, ctx);
   if (sub === 'info') return infoView(main);
@@ -39,12 +46,13 @@ function hubView(main) {
     const trash = store.items({ deleted: true }).length;
     main.innerHTML = `<header class="top mg-top"><a class="mg-back" href="#/library">‹ Library</a><h1>Manage library</h1><span class="grow"></span></header>
       <div class="mg-pad mg-wrap">
-        ${store.mode !== 'server' ? '<p class="muted">Manage library needs the Mac.</p>' : ''}
+        ${store.mode !== 'server' ? `<p class="muted">Manage library needs ${store.where}.</p>` : ''}
+        ${store.cloud ? `<p class="muted" id="mg-maconly">${MAC_ONLY}</p>` : ''}
         <div class="mg-cards">
-          ${card({ href: '#/manage/review', ic: 'search', title: 'Check suspect songs', idc: 'mg-c-review', count: c.suspects === undefined ? num(null) : c.suspects === null ? '' : num(c.suspects, 'to check'),
+          ${store.cloud ? '' : `${card({ href: '#/manage/review', ic: 'search', title: 'Check suspect songs', idc: 'mg-c-review', count: c.suspects === undefined ? num(null) : c.suspects === null ? '' : num(c.suspects, 'to check'),
     extra: c.fine ? `<button class="mg-ib mg-unfine" id="mg-unfine" data-act="unfine" title="Undo “${esc(c.fine.title)}” is a complete song" aria-label="Undo the complete song mark">${iconOn('undo')}</button>` : '' })}
           ${card({ href: '#/manage/info', ic: 'tag', title: 'Complete info', idc: 'mg-c-info', count: num(c.info, 'left') })}
-          ${card({ href: '#/manage/pages', ic: 'pages', title: 'Fix pages', idc: 'mg-c-pages' })}
+          ${card({ href: '#/manage/pages', ic: 'pages', title: 'Fix pages', idc: 'mg-c-pages' })}`}
           ${card({ href: '#/manage/trash', ic: 'bin', title: 'Trash', idc: 'mg-c-trash', count: num(trash, trash === 1 ? 'item' : 'items'), quiet: true })}
         </div>
         <div class="mg-last" id="mg-last" ${c.last ? '' : 'hidden'}>${iconOn('undo')}<span class="mg-last-t">${c.last ? `Last change: ${esc(c.last.text)}` : ''}</span><span class="grow"></span>
@@ -54,7 +62,8 @@ function hubView(main) {
   const counts = {};
   const load = async () => {
     if (store.mode !== 'server') return draw({ suspects: null, info: 0 });
-    const [org, info, acts] = await Promise.all([api('GET', '/organize').catch(() => null), api('GET', '/completeinfo/count').catch(() => null), api('GET', '/activity?limit=60').catch(() => [])]);
+    const [org, info, acts] = await Promise.all(store.cloud ? [null, null, api('GET', '/activity?limit=60').catch(() => [])]
+      : [api('GET', '/organize').catch(() => null), api('GET', '/completeinfo/count').catch(() => null), api('GET', '/activity?limit=60').catch(() => [])]);
     if (!alive) return;
     counts.suspects = org?.scan ? new Set(org.scan.candidates.map((x) => x.id)).size : null;
     counts.info = info?.count ?? 0;

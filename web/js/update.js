@@ -13,7 +13,7 @@ const RELOAD_KEY = 'meowsic-reloaded-for';
 const meta = document.querySelector('meta[name="meowsic-build"]')?.content.trim().split(/\s+/) || [];
 export const build = { shell: meta[0] || '', sha: meta[1] || '' };
 window.__meowsicBuild = build; // tests + the App page
-export const server = { shell: '', sha: '' }; // what the Mac said last
+export const server = { shell: '', sha: '', cloud: false }; // what the Mac (or the cloud) said last
 
 const ss = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} } };
 // unsaved work on screen: Edit notes, or any editor that marks itself with data-unsaved (ui.js unsaved())
@@ -72,7 +72,7 @@ async function run() {
   if (!build.shell) return; // preview / served without the Mac's stamp: nothing to compare
   const h = await health();
   if (!h?.ok || !h.shell) return; // the Mac is away: the saved copy is all there is
-  Object.assign(server, { shell: h.shell, sha: h.sha || '' });
+  Object.assign(server, { shell: h.shell, sha: h.sha || '', cloud: !!h.cloud });
   const stale = h.shell !== build.shell || (!!h.sha && !!build.sha && h.sha !== build.sha);
   if (!stale) return;
   await updateWorker();
@@ -102,7 +102,8 @@ const shellN = (s) => (/v(\d+)$/.test(s) ? 'shell v' + s.match(/v(\d+)$/)[1] : s
 const safe = (s) => String(s).replace(/[^\w .·-]/g, '');
 export function versionLine(preview = false) {
   if (!build.shell) return preview ? 'Meowsic 2.0 · UI preview' : 'Meowsic 2.0';
-  const mine = `${safe(build.sha.slice(0, 7))} · ${safe(shellN(build.shell))}`;
-  const mac = server.shell && (server.shell !== build.shell || server.sha !== build.sha) ? ` · the Mac has ${safe(server.sha.slice(0, 7))} · ${safe(shellN(server.shell))}` : '';
+  const v = (sha, shell) => [safe(sha.slice(0, 7)), safe(shellN(shell))].filter(Boolean).join(' · '); // the cloud may have no sha
+  const mine = v(build.sha, build.shell);
+  const mac = server.shell && (server.shell !== build.shell || server.sha !== build.sha) ? ` · ${server.cloud ? 'the server' : 'the Mac'} has ${v(server.sha, server.shell)}` : '';
   return `Meowsic 2.0 · running ${mine}${mac}`;
 }

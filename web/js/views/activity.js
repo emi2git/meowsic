@@ -11,7 +11,8 @@ const WHAT = { transcribe: 'Score from recording', version: 'Make another versio
   delete: 'Deleted for good', import: 'Import', edit: 'Edited', 'tag-rename': 'Tag renamed', 'tag-delete': 'Tag deleted',
   split: 'Split', join: 'Joined', book: 'Made a book', unbook: 'Made a sheet', booksplit: 'Book → sheets', unbooksplit: 'Sheets → book', songsplit: 'Split songs', unsongsplit: 'Songs put back', pages: 'Fix pages', reviewed: 'Marked fine', unreviewed: 'Check again', organize: 'Check suspect songs',
   trim: 'Trimmed', 'cleanup-marks': 'Clean up marks', cleanup: 'Clean up', suggest: 'Name suggestion', 'ai-score': 'AI music',
-  'import-photos': 'From Photos', 'photo-import': 'From Photos', 'photo-unimport': 'From Photos undone', migrate: 'One-off change', rename: 'Renamed', rollback: 'Undo', change: 'Change', 'lyrics-fit': 'Fit lyrics', 'edit-notes': 'Edit notes', 'add-version': 'New version', metafill: 'Song info filled', autofill: 'Info from your library' };
+  'import-photos': 'From Photos', 'photo-import': 'From Photos', 'photo-unimport': 'From Photos undone', migrate: 'One-off change', rename: 'Renamed', rollback: 'Undo', change: 'Change', 'lyrics-fit': 'Fit lyrics', 'edit-notes': 'Edit notes', 'add-version': 'New version', metafill: 'Song info filled', autofill: 'Info from your library',
+  photos: 'Sheets from Photos', midi: 'MIDI file', chords: 'Find chords online', sing: 'Make it sing', lyrics: 'Lyrics from a sheet', simplepiano: 'Simple piano', 'simple-piano': 'Simple piano', 'bar-check': 'Check bars', credit: 'Score credits' };
 export const what = (a) => (isJob(a) ? WHAT[a.kind || a.type] : a.type === 'version' ? 'Version set' : a.type === 'tags' ? 'Tags' : WHAT[a.type]) || a.type;
 const fmt = (t) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const STATUS = { running: 'Running', queued: 'Waiting', done: 'Done', cancelled: 'Cancelled', failed: 'Failed' };
@@ -57,7 +58,7 @@ export function activityView(main) {
   main.innerHTML = `<header class="top"><h1>Activities</h1><span class="grow"></span>
       <div class="seg small" id="ac-f" role="group" aria-label="Show">
         <button data-f="all" class="on">All</button><button data-f="undo">Can undo</button><button data-f="jobs">Jobs</button></div>
-      ${store.mode === 'server' ? '<button id="ac-clean" class="small" title="Delete old copies kept for undo (older than 24 hours)">Clean up now…</button>' : ''}</header>
+      ${store.mode === 'server' && !store.cloud ? '<button id="ac-clean" class="small" title="Delete old copies kept for undo (older than 24 hours)">Clean up now…</button>' : ''}</header>
     <p class="pad muted hint" id="ac-hint" hidden>Undo needs the Mac: connect to roll changes back.</p>
     <table class="activity"><thead><tr><th class="c-when">When</th><th>What</th><th class="c-st">Status</th><th class="c-act"><span class="sr">Undo</span></th></tr></thead><tbody id="ac"></tbody></table>`;
 

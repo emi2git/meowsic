@@ -40,11 +40,16 @@ const api = (path, opts = {}) => fetch('/api' + path, opts).then(async (r) => { 
 const json = (method, body, keepalive = false) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive });
 
 // the newest draft of an item: this browser's or the Mac's (another device / a cleared browser) -> draft | null
+// A draft whose editor is still open elsewhere (live: its session beats, another device or window; only the cloud's
+// Worker marks drafts live, the Mac offers them back as before) -> {live, since}: not offered to restore
 export async function findDraft(id) {
   const loc = await localDraft(id);
   let srv = null;
   try {
-    const top = (await api(`/items/${encodeURIComponent(id)}/editnotes/draft`)).drafts?.find((d) => d.n > 0);
+    const all = (await api(`/items/${encodeURIComponent(id)}/editnotes/draft`)).drafts || [];
+    const busy = all.find((d) => d.live && d.n > 0 && d.session !== loc?.session);
+    if (busy) return { live: true, since: busy.since || busy.savedAt, n: busy.n, ops: [] };
+    const top = all.find((d) => d.n > 0 && !d.live);
     if (top && (!loc || top.savedAt > loc.savedAt + 1000)) srv = await api(`/items/${encodeURIComponent(id)}/editnotes/draft/${encodeURIComponent(top.session)}`);
   } catch {}
   const d = srv && srv.ops?.length ? srv : loc;
@@ -100,13 +105,13 @@ export function editGuard(it, session, getState, alive = () => true) {
 }
 
 // the answer to a Save, kept on screen: ok ("Saved ✓ 14:05" + more words) or an error (stays until ✕)
-export function saveNote(text, { error = false, stay = false, action } = {}) {
+export function saveNote(text, { error = false, stay = false, action, head } = {}) {
   document.querySelector('.save-note')?.remove();
   const el = document.createElement('div');
   el.className = `save-note${error ? ' err' : ''}`;
   el.setAttribute('role', error ? 'alert' : 'status');
   const hm = new Date().toTimeString().slice(0, 5);
-  el.innerHTML = `<span class="sn-text">${error ? '' : `<b>Saved ✓ ${hm}</b> `}${esc(text || '')}</span>${action ? `<button class="link" data-go>${esc(action.label)}</button>` : ''}<button class="icon-btn sn-x" aria-label="Dismiss">✕</button>`;
+  el.innerHTML = `<span class="sn-text">${error ? '' : `<b>${esc(head || 'Saved ✓')} ${hm}</b> `}${esc(text || '')}</span>${action ? `<button class="link" data-go>${esc(action.label)}</button>` : ''}<button class="icon-btn sn-x" aria-label="Dismiss">✕</button>`;
   el.querySelector('.sn-x').onclick = () => el.remove();
   if (action) el.querySelector('[data-go]').onclick = () => { el.remove(); action.run(); };
   document.body.append(el);

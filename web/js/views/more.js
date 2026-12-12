@@ -128,13 +128,13 @@ export function settingsView(main) {
   const items = store.items();
   main.innerHTML = `<header class="top"><h1>App</h1><a class="help-link" id="st-help" href="#/help">${icon('info')}Help</a></header>
     <div class="pad narrow settings">
-      <section class="card"><h2>${icon('wifi')} Mac connection</h2>
-        <dl class="kv"><dt>Server</dt><dd>${esc(location.host)} <span class="pill ${store.mode === 'server' ? 'ok' : ''}">${store.mode === 'server' ? 'Connected' : 'Offline'}</span></dd>
+      <section class="card"><h2>${icon('wifi')} ${store.cloud ? 'Cloud connection' : 'Mac connection'}</h2>
+        <dl class="kv"><dt>${store.cloud ? 'Cloud' : 'Server'}</dt><dd>${esc(location.host)} <span class="pill ${store.mode === 'server' ? 'ok' : ''}">${store.mode === 'server' ? 'Connected' : 'Offline'}</span></dd>
         <dt>Last sync</dt><dd>${store.lastSync ? ago(store.lastSync) : '—'}</dd>
         <dt>Waiting to sync</dt><dd>${store.waiting} change${store.waiting === 1 ? '' : 's'}</dd></dl>
-        <p class="muted small">Adding music, chord search and transcription need the Mac. Reading the library works offline.</p></section>
+        <p class="muted small">${store.cloud ? 'Adding music needs the internet; chord search and transcription run on the Mac when it is on. Reading the library works offline.' : 'Adding music, chord search and transcription need the Mac. Reading the library works offline.'}</p></section>
       <section class="card" id="st-storage"><h2>${icon('download')} Storage on this device</h2>
-        <p class="muted small">Pages and scores you open are saved here so they still show without the Mac. Old versions and deleted music are cleaned up after each sync.</p>
+        <p class="muted small">Pages and scores you open are saved here so they still show ${store.cloud ? 'offline' : 'without the Mac'}. Old versions and deleted music are cleaned up after each sync.</p>
         <dl class="kv"><dt>Library list</dt><dd>${items.length} items</dd>
         <dt>Saved pages</dt><dd id="st-pages">…</dd>
         <dt>Saved scores</dt><dd id="st-scores">…</dd>
@@ -146,9 +146,9 @@ export function settingsView(main) {
       <section class="card"><h2>${icon('moon')} Appearance</h2>
         <div class="seg" id="st-theme">${[['system', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([k, l]) => `<button data-t="${k}" class="${theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></section>
       <section class="card"><h2>${icon('upload')} Backup</h2>
-        <p class="muted small">The Mac also keeps a daily copy of the database (last 30 days).</p>
+        <p class="muted small">${store.cloud ? 'The cloud library is copied to the family backup every night.' : 'The Mac also keeps a daily copy of the database (last 30 days).'}</p>
         <div class="row-ctl"><button id="st-export">${icon('download')}Export backup</button>
-        <label class="btn">${icon('upload')}Import backup<input type="file" id="st-import" accept="application/json,.json" hidden></label></div></section>
+        ${store.cloud ? '' : `<label class="btn">${icon('upload')}Import backup<input type="file" id="st-import" accept="application/json,.json" hidden></label>`}</div></section>
 <p class="center muted small" id="st-version">${versionLine(store.mode === 'mock')}</p>
     </div>`;
   storageCard(main);
@@ -165,7 +165,7 @@ export function settingsView(main) {
     a.download = `meowsic-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
   };
-  $('#st-import', main).onchange = async (e) => {
+  if ($('#st-import', main)) $('#st-import', main).onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     try { store.importJson(await f.text()); toast('Backup imported'); } catch (err) { toast(err.message); }

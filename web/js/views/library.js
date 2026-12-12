@@ -48,8 +48,9 @@ const COLS_BY = {
 // World (every song, the default) ⇄ Vietnamese only; remembered on this device. One toggle: globe (off) ⇄ "VI" (on,
 // tinted like the tag filter); off is full strength, never faded (the user's choice, 2026-11-26)
 const LANG_NEXT = { world: 'vi', vi: 'world' };
-const VI_CHARS = /[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/;
-const isVi = (it) => it.tags.includes('Vietnamese') || VI_CHARS.test(it.title || '');
+// (the plain marks à á ã è é ì í ò ó õ ù ú ý ĩ ũ too: "Tình ca", "Mùa xuân"; a French / Spanish title with é may show)
+const VI_CHARS = /[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹàáãèéìíòóõùúýĩũ]/;
+const isVi = (it) => it.tags.includes('Vietnamese') || VI_CHARS.test((it.title || '').toLowerCase());
 const LANG_ICON = {
   vi: '<span class="lang-vi" aria-hidden="true">VI</span>',
   world: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.5 7.5c2 .5 3 1.8 2.5 3.5s1 2.5 2.5 3-1 3.5.5 5M14 3.4c-.5 1.6.5 2.6 2 3s2 2 1.5 3.5 1.5 2.5 3.4 2.4"/></svg>',
@@ -116,7 +117,7 @@ export function libraryView(main, { q }) {
     const rows = $('#lib-rows', main);
     if (!list.length) {
       const away = store.mode === 'offline' && !store.items().length;
-      rows.innerHTML = `<ul class="rows"><li class="empty">${CAT}<p>${away ? 'Meowsic can’t reach the Mac. Check that the Mac is on and on the same Wi-Fi.' : state.q || tags.length || lang === 'vi' ? 'No music matches.' : 'Nothing here yet.'}</p>${state.q || tags.length || lang === 'vi' || away ? '' : '<button class="primary" id="empty-add">Add music</button>'}</li></ul>`;
+      rows.innerHTML = `<ul class="rows"><li class="empty">${CAT}<p>${away ? (store.cloud ? 'Meowsic can’t reach the server. Check the internet connection.' : 'Meowsic can’t reach the Mac. Check that the Mac is on and on the same Wi-Fi.') : state.q || tags.length || lang === 'vi' ? 'No music matches.' : 'Nothing here yet.'}</p>${state.q || tags.length || lang === 'vi' || away ? '' : '<button class="primary" id="empty-add">Add music</button>'}</li></ul>`;
       $('#empty-add', main)?.addEventListener('click', (e) => addMenu(e.currentTarget));
     } else {
       const per = perPage();

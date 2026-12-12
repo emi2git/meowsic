@@ -23,12 +23,15 @@ document.addEventListener('freeze', markStale);
 const SILENT = (() => { const n = 400, b = new Uint8Array(44 + n), v = new DataView(b.buffer), w = (o, t) => [...t].forEach((ch, i) => (b[o + i] = ch.charCodeAt(0)));
   w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
-  let s = ''; b.forEach((x) => (s += String.fromCharCode(x))); return 'data:audio/wav;base64,' + btoa(s); })();
-let silentEl = null;
+  return new Blob([b], { type: 'audio/wav' }); })();
+// a blob: URL, not data: (the cloud's CSP allows media from 'self' and blob: only); a fresh URL each Play
+let silentEl = null, silentUrl = '';
 export function mediaUnlock() { // synchronous, inside the tap
   try {
     if (!silentEl) { silentEl = new Audio(); silentEl.setAttribute('playsinline', ''); silentEl.preload = 'auto'; silentEl.volume = 0; }
-    silentEl.src = SILENT; silentEl.play()?.catch?.(() => {});
+    const old = silentUrl; silentUrl = URL.createObjectURL(SILENT);
+    silentEl.src = silentUrl; silentEl.play()?.catch?.(() => {});
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
   } catch {}
 }
 const setSession = () => { try { if (navigator.audioSession && navigator.audioSession.type !== session) navigator.audioSession.type = session; } catch {} };

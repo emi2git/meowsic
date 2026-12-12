@@ -53,6 +53,8 @@ const ROUTES = {
 const BETA = { keyboard: 'Keyboard' };
 function betaView(main, ctx) {
   const page = ctx.parts[1] || 'keyboard';
+  // the Keyboard beta is the Mac's (a USB MIDI keyboard on the Mac, one of the family's songs): not in the cloud version
+  if (store.cloud) { main.innerHTML = `<header class="top"><h1>${BETA[page] || 'Beta'}</h1><span class="pill">Beta</span></header><div class="pad narrow"><section class="card beta-soon"><h2>${icon('piano')} Needs the Mac app</h2><p class="muted small">This beta page runs only in the Mac app.</p></section></div>`; return; }
   const soon = () => { main.innerHTML = `<header class="top"><h1>${BETA[page] || 'Beta'}</h1><span class="pill">Beta</span></header><div class="pad narrow"><section class="card beta-soon"><h2>${icon('piano')} Coming soon</h2><p class="muted small">This beta page isn’t ready yet.</p></section></div>`; };
   let done = false, inner = null;
   main.innerHTML = `<header class="top"><h1>${BETA[page] || 'Beta'}</h1></header>`;
@@ -122,10 +124,10 @@ export function renderSide() {
       <a class="nav${on(v === 'activity' || v === 'activities')}" href="#/activity"><span>Activities</span>${store.jobs().some((j) => j.status === 'running') ? '<i class="live">•</i>' : ''}</a>
       <a class="nav${on(v === 'developer')}" href="#/developer"><span>Feedback</span></a>
       <a class="nav${on(v === 'failed')}" href="#/failed"><span>Failed jobs</span></a>
-      <a class="nav${on(v === 'beta' && (parts[1] || 'keyboard') === 'keyboard')}" href="#/beta/keyboard">${icon('piano')}<span>Keyboard</span></a>
+      ${store.cloud ? '' : `<a class="nav${on(v === 'beta' && (parts[1] || 'keyboard') === 'keyboard')}" href="#/beta/keyboard">${icon('piano')}<span>Keyboard</span></a>`}
       ${store.cloud ? `<a class="nav" href="/signout" target="_top">${icon('close')}<span>Sign out</span></a>` : ''}
     </nav>
-    <div class="side-foot ${store.mode}">${icon('wifi')}<span>${store.mode === 'server' ? (store.cloud ? 'Connected' : 'Connected to the Mac') : store.mode === 'offline' ? (store.items().length ? 'Offline — your last copy' : 'Can’t reach the Mac') : 'Preview'}</span></div>`;
+    <div class="side-foot ${store.mode}">${icon('wifi')}<span>${store.mode === 'server' ? (store.cloud ? 'Connected' : 'Connected to the Mac') : store.mode === 'offline' ? (store.items().length ? 'Offline — your last copy' : `Can’t reach ${store.where}`) : 'Preview'}</span></div>`;
   $('#side-add').onclick = (e) => addMenu(e.currentTarget);
 
   const tab = (href, ic, label, active) => `<a href="${href}" class="${active ? 'on' : ''}">${icon(ic)}<span>${label}</span></a>`;
@@ -144,10 +146,10 @@ export function renderSide() {
     { label: 'Activities', icon: 'wave', run: () => go('#/activity') },
     { label: 'Feedback', icon: 'tools', run: () => go('#/developer') },
     { label: 'Failed jobs', icon: 'warn', run: () => go('#/failed') },
-    { label: 'Keyboard', icon: 'piano', run: () => go('#/beta/keyboard') },
+    ...(store.cloud ? [] : [{ label: 'Keyboard', icon: 'piano', run: () => go('#/beta/keyboard') }]),
     ...(store.cloud && $('#tab-more').dataset.adminBadge ? [{ label: `Admin (${$('#tab-more').dataset.adminBadge} new)`, icon: 'warn', run: () => { location.href = '/admin'; } }] : []),
   ]);
-  if (store.cloud) import('./adminbadge.js').then((m) => m.startAdminBadge()).catch(() => {});
+  if (store.cloud && store.user?.admin) import('./adminbadge.js').then((m) => m.startAdminBadge()).catch(() => {});
 }
 
 export function addMenu(anchor) {
@@ -178,6 +180,7 @@ if (/^#?\/?(library)?\/?$/.test(location.hash)) history.replaceState(null, '', l
 addEventListener('meowsic-new-items', (e) => { if (e.detail?.length) import('./views/autotag.js').then((m) => m.autoTag(e.detail, { quiet: true })); });
 // the cloud version's notices (a feature that needs the Mac, a locked or changed score): store.js api()
 addEventListener('meowsic-notice', (e) => { if (e.detail) import('./ui.js').then((m) => m.toast(e.detail)); });
+{ const n = store.takeBootNotice(); if (n) dispatchEvent(new CustomEvent('meowsic-notice', { detail: n })); } // a used-up budget at start
 route();
 
 // mock transcription progress: advance running jobs while the app is open

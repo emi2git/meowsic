@@ -17,6 +17,10 @@ const titleCase = (s) => s.replace(/\s+/g, ' ').trim().replace(/\b\p{L}/gu, (c) 
 const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
 
 // ================= sheets =================
+// the cloud takes photos only (a PDF needs the Mac's renderer: the Worker answers 501); the Mac takes PDFs too
+const ACCEPT = () => (store.cloud ? 'image/*' : 'image/*,application/pdf');
+const isPdf = (f) => /pdf$/i.test(f.type || '') || /\.pdf$/i.test(f.name || '');
+const okFile = (f) => /^image\//.test(f.type || '') || (!store.cloud && isPdf(f));
 let pending = null; // [{title, tags, pages:[{name, url, pdf}] , dup}]
 
 export function addSheetsView(main) {
@@ -27,7 +31,7 @@ export function addSheetsView(main) {
     <header class="top"><a class="icon-btn back" href="#/library?kind=sheet" aria-label="Back">‹ Back</a><h1>Add sheet music</h1></header>
     <div class="pad narrow add-src" id="drop">
       <div class="src-row">
-        <label class="src-btn primary" id="src-files">${icon('upload')}<b>Files</b><input type="file" id="files" accept="image/*,application/pdf" multiple hidden></label>
+        <label class="src-btn primary" id="src-files">${icon('upload')}<b>Files</b><input type="file" id="files" accept="${ACCEPT()}" multiple hidden></label>
         ${isTouch() ? `<label class="src-btn" id="src-camera">${icon('photo')}<b>Camera</b><input type="file" id="camera" accept="image/*" capture="environment" hidden></label>` : ''}
         ${store.mode === 'mock' ? `<button class="src-btn" id="sample">${icon('sheet')}<b>Samples</b></button>` : ''}
       </div>
@@ -40,7 +44,7 @@ export function addSheetsView(main) {
   const drop = $('#drop', main);
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
   drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); analyse(main, [...e.dataTransfer.files].filter((f) => /^image\/|pdf$/.test(f.type))); };
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); analyse(main, [...e.dataTransfer.files].filter(okFile)); };
   $('#sample', main)?.addEventListener('click', () => {
     const names = ['Edelweiss 1', 'Moon River 1', 'Moon River 2', 'Castle on a Cloud 1', 'Castle on a Cloud 2', 'Castle on a Cloud 3', 'Arirang 1'];
     analyse(main, names.map((n, i) => ({ name: n + '.jpg', type: 'image/jpeg', lastModified: Date.now() - (names.length - i) * 30000, sample: true })));
@@ -50,7 +54,7 @@ export function addSheetsView(main) {
 // the "Or add from" row under the album (server mode): Files, Camera on touch, drop on the Mac
 function smallSources(main, el, stop) {
   el.innerHTML = `<span class="muted small">Or add from</span>
-    <label class="src-btn" id="src-files">${icon('upload')}<b>Files</b><input type="file" id="files" accept="image/*,application/pdf" multiple hidden></label>
+    <label class="src-btn" id="src-files">${icon('upload')}<b>Files</b><input type="file" id="files" accept="${ACCEPT()}" multiple hidden></label>
     ${isTouch() ? `<label class="src-btn" id="src-camera">${icon('photo')}<b>Camera</b><input type="file" id="camera" accept="image/*" capture="environment" hidden></label>` : ''}
     <a class="link small" href="#/help">Help</a>`;
   const take = (files) => { if (!files.length) return; stop(); analyse(main, files); };
@@ -65,11 +69,15 @@ function smallSources(main, el, stop) {
   main.ondrop = (e) => {
     if (!files(e) || el.hidden) return;
     e.preventDefault(); el.classList.remove('over');
-    take([...e.dataTransfer.files].filter((f) => /^image\/|pdf$/.test(f.type)));
+    take([...e.dataTransfer.files].filter(okFile));
   };
 }
 
 function analyse(main, files) {
+  if (store.cloud && files.some(isPdf)) {
+    toast('PDFs need the Mac app for now: add the pages as photos (JPEG / PNG) instead.');
+    files = files.filter((f) => !isPdf(f));
+  }
   if (!files.length) return;
   main.innerHTML = `<header class="top"><h1>Reading pages…</h1></header><div class="pad narrow center">
     <p id="an-msg">Reading page 1 of ${files.length}</p><progress id="an-prog" max="${files.length}" value="0"></progress></div>`;
@@ -121,7 +129,7 @@ function reviewSheets(main) {
         ${g.dup ? `<p class="warn">${icon('info')} A sheet called “${esc(g.title)}” is already in your library.</p>` : ''}
         <div class="rv-pages">${g.pages.map((p, pi) => `
           ${pi > 0 ? `<button class="rv-split" data-act="split" data-p="${pi}" title="Start a new sheet at this page">${icon('split')}<span>New sheet here</span></button>` : ''}
-          <figure class="rv-page">${p.pdf ? `<div class="pdf">PDF<br><small>${g.pdfPages} pages</small></div>` : `<img src="${p.url}" alt="">`}
+          <figure class="rv-page">${p.pdf ? `<div class="pdf">PDF<br><small>${store.mode === 'mock' ? `${g.pdfPages} pages` : 'pages counted when added'}</small></div>` : `<img src="${p.url}" alt="">`}
             <figcaption>${esc(p.name)}</figcaption>
             <button class="rv-x" data-act="drop" data-p="${pi}" aria-label="Remove page">Remove</button></figure>`).join('')}
         </div>
@@ -167,7 +175,7 @@ function reviewSheets(main) {
 async function uploadSheets(main, groups) {
   const btn = $('#rv-add', main);
   btn.disabled = true;
-  const made = [], skipped = [];
+  const made = [], skipped = [], errors = [];
   for (const [i, g] of groups.entries()) {
     btn.textContent = `Adding ${i + 1} of ${groups.length}…`;
     const fd = new FormData();
@@ -180,17 +188,20 @@ async function uploadSheets(main, groups) {
       // the cloud: each page's SHA-256 from the browser (R2 checks it; the Worker can't hash pages over 2 MB)
       const headers = store.cloud ? await (await import('../sha256.js')).filesShaHeaders(files) : {};
       const r = await fetch('/api/sheets', { method: 'POST', body: fd, headers });
-      const body = await r.json();
-      if (!r.ok) throw new Error(body.detail || 'Upload failed');
+      const body = await r.json().catch(() => ({}));
+      // detail: text, or {message, skipped} (409: every page is already in the library)
+      if (!r.ok) throw new Error((typeof body.detail === 'string' ? body.detail : body.detail?.message) || `Upload failed (${r.status})`);
       store.putItem(body.item);
       made.push(body.item);
       skipped.push(...(body.skipped || []));
-    } catch (e) { toast(`${g.title}: ${e.message}`); }
+    } catch (e) { errors.push(`${g.title || 'Untitled'}: ${String(e.message || 'Upload failed').replace(/\.+$/, '')}`); }
   }
   pending = null;
   if (made.length) autoTag(made.map((x) => x.id), { quiet: true });
   if (made.length) store.logEvent('add-sheet', made.length > 1 ? `${made.length} sheets` : made[0].title, made.map((x) => `${x.title} (${x.pages} p)`).join(', '));
-  toast(`Added ${made.length} sheet${made.length === 1 ? '' : 's'}${skipped.length ? ` · ${skipped.length} page${skipped.length > 1 ? 's' : ''} already in the library were skipped` : ''}`);
+  // one message: what was added, and each sheet that was not (and why); never "Added 0 sheets" over an error
+  const added = made.length ? `Added ${made.length} sheet${made.length === 1 ? '' : 's'}${skipped.length ? ` · ${skipped.length} page${skipped.length > 1 ? 's' : ''} already in the library were skipped` : ''}` : '';
+  toast([added, ...errors.map((x) => `Not added — ${x}.`)].filter(Boolean).join(' · ') || 'Nothing was added');
   go('#/library?kind=sheet');
 }
 

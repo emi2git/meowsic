@@ -101,6 +101,11 @@ export async function editNotes(view, it, host, opts = {}) {
   // unsaved edits of this score from before (a reload, a crash, the Mac restarted, another device): offer them back
   let session = newSession(), restored = null;
   const draft = await findDraft(it.id);
+  if (draft?.live) {
+    const t = new Date(draft.since || Date.now()).toTimeString().slice(0, 5);
+    saveNote(`This score is being edited on another device (since ${t}). Wait until it is saved or closed there, then open Edit notes again.`, { error: true });
+    opts.onDone?.(null); return;
+  }
   if (draft) {
     if (await restoreSheet(draft)) {
       try {
@@ -1310,14 +1315,14 @@ export async function editNotes(view, it, host, opts = {}) {
           if (was) Object.assign(was, { updatedAt: j.item.updatedAt, musicxmlOriginal: j.item.musicxmlOriginal });
           await view.reload();
           if (edited != null && !j.failed) view.cueBar(edited);
-          if (j.copy) saveNote(`${j.message}${notDone}`, { stay: true, action: { label: 'Open my edits', run: () => go(`#/item/${encodeURIComponent(j.copy.id)}`) } });
+          if (j.copy) saveNote(`${j.message}${notDone}`, { stay: true, ...(j.applied ? {} : { head: 'Kept as a copy ✓' }), action: { label: 'Open my edits', run: () => go(`#/item/${encodeURIComponent(j.copy.id)}`) } });
           else saveNote(`${j.merged ? j.message : 'Notes saved — Activities can undo it'}${notDone}`, { action: acts });
         }
         opts.onDone?.(j);
       } catch (e) {
         s.close();
         guard.release(); guard.flush();
-        saveNote(`Not saved: ${e instanceof TypeError ? 'the Mac could not be reached' : e.message}. Your edits are still here (and kept as a draft) — try Save again.`, { error: true });
+        saveNote(`Not saved: ${e instanceof TypeError ? `${store.where} could not be reached` : e.message}. Your edits are still here (and kept as a draft) — try Save again.`, { error: true });
       } finally { busy = false; }
     }));
   };

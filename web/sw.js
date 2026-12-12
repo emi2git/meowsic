@@ -3,7 +3,7 @@
 // Saved copies are kept tidy: one copy per URL path (the newest ?v=), an index in IndexedDB with the
 // size and last use of each, a size cap (least recently used go first), and a clean-up the app asks
 // for after each sync with the Mac (items the Mac no longer has). The app shell is never touched.
-const SHELL = 'meowsic-shell-v72', DATA = 'meowsic-data-v1';
+const SHELL = 'meowsic-shell-v73', DATA = 'meowsic-data-v1';
 // the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
 // then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
 const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';
@@ -126,6 +126,8 @@ async function stats(withUrls) {
   if (withUrls) out.urls = all.map((x) => ({ url: x.url, at: x.at, size: x.size }));
   return out;
 }
+// signed out for good (a navigation answered 401 / 403): the saved library and the saved shell go
+const wipe = () => Promise.all([clearAll(), caches.delete(SHELL)]).catch(() => {});
 async function clearAll() {
   await caches.delete(DATA);
   await tx('entries', 'readwrite', (s) => s.clear());
@@ -201,10 +203,13 @@ self.addEventListener('fetch', (e) => {
       try {
         const r = await Promise.race([net, late]);
         if (r && r.ok) { clearTimeout(timer); e.waitUntil(shell.put(root, r.clone()).catch(() => {})); return r; }
+        // 401 / 403 (the cloud: a removed user or a revoked device) pass through unchanged: the page says so and its
+        // Clear-Site-Data wipes the device; the saved copies go here too, so nothing is served from them again
+        if (r && (r.status === 401 || r.status === 403)) { clearTimeout(timer); await wipe(); return r; }
         if (r) { clearTimeout(timer); return (await saved()) || r; } // the Mac answered with an error: the saved app, else its answer
         // slow Mac: the saved shell now, if there is one (the page then checks /api/health and updates itself)
         const s = await saved();
-        if (s) { e.waitUntil(net.then((x) => x.ok && shell.put(root, x)).catch(() => {})); return s; }
+        if (s) { e.waitUntil(net.then((x) => (x.ok ? shell.put(root, x) : (x.status === 401 || x.status === 403) && wipe())).catch(() => {})); return s; }
         return await net;
       } catch {
         clearTimeout(timer);

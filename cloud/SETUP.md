@@ -81,7 +81,7 @@ refuses past the caps: a write that would pass 7 GB or the month's Class A cap �
 **503**, each with a plain message the app shows (the library list keeps working from D1; only pages, scores and audio
 wait for the 1st of the next month, UTC). `/admin` shows the meter (stored GB vs cap, ops vs caps, reset date). The daily
 cron re-counts the stored bytes from an R2 list. The exporter and the nightly backup print their plan first and refuse
-past the caps (mac/README.md). The month of the meter is the UTC calendar month; Cloudflare's own billing period may
+past the caps (the backup then copies the D1 tables only; mac/README.md). The month of the meter is the UTC calendar month; Cloudflare's own billing period may
 start on another day (UNCERTAIN): the caps' margin covers that.
 
 **Steps (do them all, they cost nothing):**
@@ -230,8 +230,10 @@ no data is at risk, but it is a cheap denial of service.
 ## 12. Test before data goes in
 ```sh
 npm test && npm run e2e         # local, synthetic data
-npx wrangler deploy             # the top-level (production) config only — never --env dev
+npx wrangler deploy --var BUILD_SHA:$(git rev-parse --short HEAD)   # the top-level (production) config only — never --env dev
 ```
+(`BUILD_SHA` is optional: the app shows it and updates on it; without it, open apps still update when the shell
+version in `web/sw.js` changes.)
 1. Open `https://<host>/` → Google login → the app opens with an empty library ("Connected").
 2. Open `https://<host>/admin` → Devices: you and your new device (no email: the alert is under Mail).
 3. In a private window (not logged in): `https://<host>/request-access` → send a request with a second Gmail of yours →

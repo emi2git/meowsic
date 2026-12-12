@@ -41,7 +41,11 @@ export function scoreBody(root, it, { perform = false } = {}) {
   let xmlText = '', info = null, xmlEtag = null; // xmlEtag: the cloud Worker's ETag of the score (PUT sends it back as If-Match)
   const loadReal = async () => {
     const r = await fetch(`/api/items/${encodeURIComponent(it.id)}/musicxml`);
-    if (!r.ok) throw new Error('Could not load this score from the Mac.');
+    if (!r.ok) {
+      const b = (r.status === 401 || r.status === 403) ? await r.json().catch(() => ({})) : {};
+      if (b.auth) { store.loseAccess(b.detail, b.auth); throw new Error(`${store.signedOut ? 'Signed out' : 'Access removed'} — ${b.detail || 'ask the admin'}`); }
+      throw new Error(`Could not load this score from ${store.where}.`);
+    }
     xmlEtag = r.headers.get('etag');
     xmlText = classicXml(await r.text(), it);
     info = xmlInfo(xmlText);
@@ -647,7 +651,7 @@ export function scoreBody(root, it, { perform = false } = {}) {
       if (k !== page) goPage(k);
     },
     get paged() { return paged; },
-    destroy() { player.pause(); voice?.destroy(); ro.disconnect(); offSwipe(); ink?.destroy(); },
+    destroy() { player?.pause(); voice?.destroy(); ro.disconnect(); offSwipe(); ink?.destroy(); },
   };
 }
 

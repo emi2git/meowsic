@@ -21,8 +21,10 @@ export async function active(env, itemId) {
 export async function lockError(env, itemId, session) {
   const rows = await active(env, itemId);
   if (!rows.length || (session && rows.some((r) => r.id === session))) return null;
-  const since = new Date(rows[0].started_at).toISOString().slice(11, 16);
-  return `Locked: Edit notes is open on this score (since ${since} UTC). Nothing was changed. Wait until it is saved or closed (it lets go 2 minutes after the editor stops), then try again.`;
+  // how long ago, not a clock time: the Worker runs in UTC and does not know the reader's time zone
+  const min = Math.floor((now() - rows[0].started_at) / 60_000);
+  const since = min < 1 ? 'opened just now' : min < 120 ? `opened ${min} min ago` : `opened ${Math.round(min / 60)} hours ago`;
+  return `Locked: Edit notes is open on this score (${since}). Nothing was changed. Wait until it is saved or closed (it lets go 2 minutes after the editor stops), then try again.`;
 }
 
 export async function checkLock(env, itemId, session) {
@@ -72,9 +74,12 @@ export async function endSession(request, env, itemId) {
   return json({ ok: true });
 }
 
+// live: the draft's editor is still open (its session beats), e.g. on another device: the app says "being edited on
+// another device" instead of offering to restore or discard it
 export async function listDrafts(env, itemId) {
   const r = await env.DB.prepare('SELECT session, sha, n, saved_at, title FROM edit_draft WHERE item_id=? ORDER BY saved_at DESC').bind(itemId).all();
-  return json({ drafts: r.results.map((d) => ({ session: d.session, sha: d.sha, n: d.n, savedAt: d.saved_at, title: d.title })) });
+  const live = new Map((await active(env, itemId)).map((x) => [x.id, x.started_at]));
+  return json({ drafts: r.results.map((d) => ({ session: d.session, sha: d.sha, n: d.n, savedAt: d.saved_at, title: d.title, ...(live.has(d.session) ? { live: true, since: live.get(d.session) } : {}) })) });
 }
 
 export async function getDraft(env, itemId, session) {

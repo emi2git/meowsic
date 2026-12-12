@@ -120,7 +120,7 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
   Turnstile before any D1 write; device rows / visits are written at most once an hour per device, never on API GETs;
   D1 quotas (`quota.js`: ink 512 KB / page, 4 MB / item, numeric pages; settings 16 KB each, 1 MB in all; draft ops
   1 MB; 20 MB of JSON per user per day; JSON writes refused with 507 over 450 MB); `/signout` works before sign-in
-  (a revoked device can still wipe itself) and revoked navigations get `Clear-Site-Data`; the device pages say a device
+  (a revoked device can still wipe itself) and revoked navigations get `Clear-Site-Data: "cache", "cookies"` plus a hash-allowed inline script that clears localStorage, Cache Storage, IndexedDB and the service worker (a `"storage"` header hangs a page load the app's service worker passes through; `sw.js` passes 401 / 403 page loads through and wipes its caches); the device pages say a device
   revoke is one browser only, held-back alerts are noted in `/admin/mail`; `/api/mac/*` outside dev needs the Access
   service-token **JWT** (verified: RS256, `aud` = `MAC_ACCESS_AUD`, `common_name` = `MAC_SERVICE_TOKEN_ID`; a
   client-sent `CF-Access-Client-Id` header is not a lock and is ignored); job params are checked in the Worker (`cleanLink`: exact YouTube / Facebook hosts, no
@@ -134,7 +134,7 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
 
 | Endpoint | Notes |
 |---|---|
-| `GET /api/health` | `{ok, cloud: true, user}`; the app's store runs in its normal **server** mode (`store.cloud` = true) |
+| `GET /api/health` | `{ok, cloud: true, user, shell, sha}`; the app's store runs in its normal **server** mode (`store.cloud` = true). `shell` = the cache name in `web/sw.js`, `sha` = the optional var `BUILD_SHA` (`wrangler deploy --var BUILD_SHA:$(git rev-parse --short HEAD)`); index.html gets the same in `<meta name="meowsic-build">`, so open and Home Screen apps update themselves (`web/js/update.js`) |
 | `GET /api/backup` | the store's boot (cached in R2) |
 | `GET/POST /api/items`, `GET/PATCH /api/items/{id}` | PATCH: Activities + Undo (fields), view-only keys keep Last modified; `POST {fromItemId, musicxmlText}` = new version |
 | `POST /api/items/version · trash · restore · purge` | purge only from the Trash; R2 files deleted |
@@ -202,6 +202,12 @@ the view's own error toast). Why each is not routed:
   Mac's DB / copy it: the cloud has `mac/backup_cloud.py`), `POST /api/collections` (old path; the app uses `/api/ai/collections`).
 - PDF uploads (PDF → page images needs the Mac's renderer; not routed yet: it would need a large-upload job kind).
 - AI tags in the cloud read no page text unless a page already has OCR text (Vision OCR runs only on the Mac's files).
+
+**In the app (cloud build)**: what needs the Mac is hidden or says so once: Manage library shows only Trash plus one
+line (Check suspect songs, Complete info, Fix pages need the Mac app; their routes show the same line), a sheet's ⋯ has
+no Edit pages / Crop page, Add sheet music takes photos only (no PDF), Settings has no Import backup, Activities no
+Clean up now, the Keyboard beta is not listed. A removed user / revoked device sees "Access removed" (banner) on its
+next API call; non-admins never call `/api/admin/badge` (health `user.admin`).
 
 ## Mac helper API (`/api/mac/*`)
 As in the Build plan contract, plus details the contract left open:
@@ -276,7 +282,7 @@ npm test && npm run e2e     # public-repo scan + unit tests (workerd), then head
 npm run e2e:full            # the whole move on this Mac (below)
 ```
 - `npm test`: `scripts/scan-public.mjs` (the repo is public: no personal emails, ids, hashes, keys in tracked files;
-  exceptions in `scripts/scan-public.allow`), `scripts/check-r2.mjs` (R2 only through the meter), then 11 files, ~106 tests in workerd with local D1 / R2 (a fresh RSA key and
+  exceptions in `scripts/scan-public.allow`), `scripts/check-r2.mjs` (R2 only through the meter), then 15 files, ~141 tests in workerd with local D1 / R2 (a fresh RSA key and
   fresh helper / backup tokens per run; owner `admin@example.com`).
 - `npm run e2e`: applies the migrations to a temp folder, starts `wrangler dev --env dev --local` on a free port,
   drives headless Chrome (`/Applications/Google Chrome.app`), then kills the server and deletes the temp data.
@@ -285,7 +291,7 @@ npm run e2e:full            # the whole move on this Mac (below)
   synthetic songs) → `mac/export_to_cloud.py` → `wrangler d1 execute --local` + `r2 object put --local` → `wrangler dev`
   on that state → Chrome: the songs are listed, a score and a sheet open → jobs from the app's API run by
   `mac/helper.py --once` with stub engines (transcribe by link and by upload, omr, sing → done, results open; a
-  non-allowed link refused by the Worker and, slipped into the queue, by the helper; lyrics → 501) → `mac/backup_cloud.py
+  non-allowed link refused by the Worker and, slipped into the queue, by the helper; the Mac-only job kinds (lyrics, version, tags, simplepiano, midi, chords, photos) queued and run) → `mac/backup_cloud.py
   backup` → `restore` into a fresh local D1 → every table's rows + digest equal (`e2e/d1compare.py`). Fresh tokens per
   run, only their SHA-256 in the `--env-file`. `KEEP=1` keeps the temp folder.
 - By hand: `npm run dev` (`wrangler dev --env dev --local`, data in `.wrangler/state`; first

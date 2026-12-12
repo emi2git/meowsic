@@ -7,7 +7,8 @@
 //   4. jobs through the app's API, run by mac/helper.py --once with stub engines (mac/tests/stub_engines): transcribe
 //      by link, transcribe of an uploaded audio file, omr on the sheet, sing on the score → done, results open in the
 //      app; a link to a non-allowed host is refused by the Worker, and the same link slipped into the queue is refused
-//      by the helper; a lyrics job is refused (501, Mac only)
+//      by the helper; the Mac-only features queued as jobs (lyrics from the sheet, another version, AI tags, Simple
+//      piano's main note, MIDI, Find chords, the Photos album) run by the helper too, their results open
 //   5. mac/backup_cloud.py backup against the Worker → restore into a fresh local D1 → every table's rows + digest
 //      match the Worker's D1
 // Fresh helper / backup tokens per run (only their SHA-256 goes to the Worker, in the --env-file = .dev.vars).

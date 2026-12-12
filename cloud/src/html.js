@@ -8,7 +8,8 @@ table{border-collapse:collapse;width:100%;background:#fff}td,th{border-bottom:1p
 th{background:#f0efe9}form.inline{display:inline}button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid #bbb;background:#fff;cursor:pointer}
 button.danger{border-color:#c44;color:#a22}button.ok{border-color:#2a7;color:#175}.muted{color:#777}.card{background:#fff;border-radius:12px;padding:16px;margin:12px 0}
 input,textarea{font:inherit;padding:8px;border:1px solid #bbb;border-radius:8px;width:100%;box-sizing:border-box}nav a{margin-right:14px}
-pre{white-space:pre-wrap;background:#fff;padding:12px;border-radius:8px}`;
+pre{white-space:pre-wrap;background:#fff;padding:12px;border-radius:8px}
+@media (max-width:760px){main{padding:14px}table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}th{white-space:nowrap}td{min-width:6em;max-width:15em;overflow-wrap:anywhere}nav a{display:inline-block;margin:0 12px 6px 0}}`;
 
 export const STYLE_HASH_SOURCE = STYLE;
 

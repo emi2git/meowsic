@@ -18,12 +18,12 @@
 .ly-text { flex: 1 1 160px; min-width: 0; min-height: 44px; padding: 0 12px; border: 2px solid var(--acc); border-radius: 10px; background: var(--card); color: var(--ink); font-size: 18px; font-weight: 700; }
 .ly-text:disabled { border-color: var(--line2); }
 .ly-row .ly-step { min-width: 44px; padding: 0 8px; font-size: 22px; }
-.ly-tools { flex-wrap: nowrap; overflow-x: auto; }
+.ly-tools { flex-wrap: wrap; } /* a narrow phone: the four tools go on two lines (Clear from here never scrolls out of sight) */
 .ly-tools button { flex: none; }
 .ly-help { margin: 0; font-size: 13px; }
 :root[data-device="tablet"] .ly-row button, :root[data-device="phone"] .ly-row button { min-height: 46px; }
 :root[data-device="phone"] .ly-row { gap: 6px; }
-:root[data-device="phone"] .ly-type button { padding: 0 10px; }
+:root[data-device="phone"] .ly-type button, :root[data-device="phone"] .ly-tools button { padding: 0 10px; }
 :root[data-device="phone"] .ly-text { flex-basis: 100px; }
 :root[data-device="phone"] .notes-panel.lyrics .np-title { display: none; }
 

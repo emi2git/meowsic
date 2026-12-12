@@ -326,10 +326,12 @@ def test_backup_refuses_near_the_class_b_budget_and_limits_its_reads(fake, helpe
     cap = fake.meter['caps']['classB']
     fake.meter['classB'] = int(cap * 0.9) - 4  # 5 downloads would pass 90 %
     r = run_backup(helper_env, dest)
-    assert r.returncode == 2, r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
     assert 'R2 backup plan: 5 new / changed objects; 5 downloads = 5 Class B reads' in r.stderr and 'REFUSED' in r.stderr
-    assert fake.meter['classB'] == int(cap * 0.9) - 4  # nothing was downloaded
-    assert not (dest / 'd1').exists() or not any((dest / 'd1').iterdir())
+    assert 'Backed up D1 only' in r.stderr
+    assert fake.meter['classB'] == int(cap * 0.9) - 4  # no R2 object was downloaded
+    res = json.loads(r.stdout)
+    assert res['r2'].get('skipped') and res['tables'] >= 1 and any((dest / 'd1').iterdir())  # the D1 tables still are
     # --max-reads: only that many now, the rest next run (incremental)
     fake.meter['classB'] = 0
     r = run_backup(helper_env, dest, '--max-reads', '2')
