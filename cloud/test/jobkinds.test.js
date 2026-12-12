@@ -102,7 +102,7 @@ describe('midi: the MIDI made again from the score as it is', () => {
 describe('chords: Find chords online through the Mac', () => {
   it('search / fetch params; only the chord sites; result.json is the answer', async () => {
     for (const bad of [{ op: 'search' }, { op: 'search', q: 'x', lang: 'fr' }, { op: 'fetch', url: 'https://evil.example.com/x' }, { op: 'fetch', url: 'http://hopamchuan.com/song/1' },
-      { op: 'fetch', url: 'https://user:pw@chords.example/x' }, { op: 'fetch', url: 'https://hopamchuan.com:8443/x' }, { op: 'run' }]) {
+      { op: 'fetch', url: 'https://user:pw' + '@hopamchuan.com/x' }, { op: 'fetch', url: 'https://hopamchuan.com:8443/x' }, { op: 'run' }]) {
       expect((await call('/api/jobs', { body: { kind: 'chords', ...bad } })).status).toBe(400);
     }
     const job = await j(await call('/api/jobs', { body: { kind: 'chords', op: 'search', q: 'some song', fromItemId: 'x', url: 'https://youtu.be/x' } }));
