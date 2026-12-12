@@ -1,0 +1,114 @@
+// Admin pages (role admin only; index.js checks): usage dashboard, requests, users, devices.
+// All changes are POST forms with a same-origin check. Every value is escaped (html.js esc).
+import { HttpError, json, readText, sameOrigin } from './http.js';
+import { esc, page, adminNav, fmtTime } from './html.js';
+import { decide, approvedPage } from './access.js';
+
+const place = (r) => [r.city, r.country].filter(Boolean).join(', ') || '—';
+
+export async function usage(env) {
+  const day = Date.now() - 86400_000, week = Date.now() - 7 * 86400_000;
+  const [users, devices, visits, counts] = await env.DB.batch([
+    env.DB.prepare(`SELECT u.email, u.role, u.status, u.approved_at, COUNT(d.id) AS devices, MAX(d.last_seen) AS last_seen, MIN(d.first_seen) AS first_seen,
+      COALESCE(SUM(d.requests),0) AS requests FROM users u LEFT JOIN devices d ON d.email=u.email GROUP BY u.email ORDER BY last_seen DESC NULLS LAST, u.email`),
+    env.DB.prepare('SELECT id, email, kind, browser, ua, ip, country, city, first_seen, last_seen, requests, revoked_at FROM devices ORDER BY last_seen DESC LIMIT 200'),
+    env.DB.prepare('SELECT email, device_id, started, last, requests, ip, country, city, path FROM visits ORDER BY last DESC LIMIT 100'),
+    env.DB.prepare('SELECT (SELECT COUNT(*) FROM visits WHERE last>?1) AS visits_day, (SELECT COUNT(*) FROM visits WHERE last>?2) AS visits_week, (SELECT COUNT(*) FROM access_requests WHERE status=\'pending\') AS pending, (SELECT COUNT(*) FROM email_log WHERE sent=0 AND at>?2) AS unsent').bind(day, week),
+  ]);
+  return { users: users.results, devices: devices.results, visits: visits.results, counts: counts.results[0] };
+}
+
+export async function usageJson(env) { return json(await usage(env)); }
+
+export async function dashboard(env) {
+  const u = await usage(env);
+  const devName = new Map(u.devices.map((d) => [d.id, `${d.kind} · ${d.browser}`]));
+  return page('Usage · Meowsic admin', `${adminNav()}<h1>Usage</h1>
+<p><a href="/admin/mail">Mail</a> (${u.counts.unsent} not sent, kept here) · ${u.counts.visits_day} visits in 24 h · ${u.counts.visits_week} in 7 days · ${u.counts.pending ? `<a href="/admin/requests">${u.counts.pending} access request(s) waiting</a>` : 'no requests waiting'}</p>
+<h2>Who</h2><table><tr><th>Email</th><th>Status</th><th>Devices</th><th>First seen</th><th>Last seen</th><th>Requests</th></tr>
+${u.users.map((r) => `<tr><td>${esc(r.email)}${r.role === 'admin' ? ' <span class="muted">admin</span>' : ''}</td><td>${esc(r.status)}</td><td>${r.devices}</td><td>${esc(fmtTime(r.first_seen))}</td><td>${esc(fmtTime(r.last_seen))}</td><td>${r.requests}</td></tr>`).join('')}</table>
+<h2>Devices</h2>${deviceTable(u.devices)}
+<h2>Recent visits</h2><table><tr><th>When</th><th>Who</th><th>Where</th><th>IP</th><th>Device</th><th>Requests</th></tr>
+${u.visits.map((v) => `<tr><td>${esc(fmtTime(v.started))} – ${esc(fmtTime(v.last).slice(11))}</td><td>${esc(v.email)}</td><td>${esc(place(v))}</td><td>${esc(v.ip)}</td><td>${esc(devName.get(v.device_id) || v.device_id.slice(0, 8))}</td><td>${v.requests}</td></tr>`).join('')}</table>
+<p class="muted">Visits are kept 90 days.</p>`);
+}
+
+function deviceTable(devices, focus = '') {
+  return `<table><tr><th>Who</th><th>Device</th><th>Where</th><th>IP</th><th>First seen</th><th>Last seen</th><th>Requests</th><th></th></tr>
+${devices.map((d) => `<tr${d.id === focus ? ' style="background:#fff6d8"' : ''}><td>${esc(d.email)}</td><td>${esc(d.kind)} · ${esc(d.browser)}<br><span class="muted">${esc(d.ua.slice(0, 120))}</span></td>
+<td>${esc(place(d))}</td><td>${esc(d.ip)}</td><td>${esc(fmtTime(d.first_seen))}</td><td>${esc(fmtTime(d.last_seen))}</td><td>${d.requests}</td>
+<td><form method="post" action="/admin/devices" class="inline"><input type="hidden" name="id" value="${esc(d.id)}"><input type="hidden" name="email" value="${esc(d.email)}">
+${d.revoked_at ? `<span class="muted">revoked</span> <button name="action" value="allow">Allow again</button>` : `<button class="danger" name="action" value="revoke">Revoke</button>`}</form></td></tr>`).join('')}</table>`;
+}
+
+export async function devicesPage(request, env) {
+  const focus = new URL(request.url).searchParams.get('device') || '';
+  const rows = (await env.DB.prepare('SELECT * FROM devices ORDER BY (id=?) DESC, last_seen DESC LIMIT 300').bind(focus).all()).results;
+  return page('Devices · Meowsic admin', `${adminNav()}<h1>Devices</h1>${focus ? '<p>The device from the alert is highlighted.</p>' : ''}${deviceTable(rows, focus)}`);
+}
+
+export async function requestsPage(env) {
+  const rows = (await env.DB.prepare('SELECT * FROM access_requests ORDER BY at DESC LIMIT 200').all()).results;
+  return page('Requests · Meowsic admin', `${adminNav()}<h1>Access requests</h1><table><tr><th>When</th><th>Email</th><th>Note</th><th>From</th><th>Status</th><th></th></tr>
+${rows.map((r) => `<tr><td>${esc(fmtTime(r.at))}</td><td>${esc(r.email)}</td><td>${esc(r.note)}</td><td>${esc([r.country, r.ip].filter(Boolean).join(' · '))}</td><td>${esc(r.status)}</td>
+<td>${r.status === 'pending' ? `<form method="post" action="/admin/requests" class="inline"><input type="hidden" name="id" value="${esc(r.id)}"><button class="ok" name="action" value="approve">Approve</button> <button class="danger" name="action" value="reject">Reject</button></form>` : ''}</td></tr>`).join('')}</table>`);
+}
+
+export async function usersPage(env) {
+  const rows = (await env.DB.prepare('SELECT * FROM users ORDER BY role, email').all()).results;
+  return page('Users · Meowsic admin', `${adminNav()}<h1>Users</h1><p class="muted">Revoke stops a user at once (this list is checked on every request). Also remove them from the Cloudflare Access policy.</p>
+<table><tr><th>Email</th><th>Role</th><th>Status</th><th>Approved</th><th></th></tr>
+${rows.map((r) => `<tr><td>${esc(r.email)}</td><td>${esc(r.role)}</td><td>${esc(r.status)}</td><td>${esc(fmtTime(r.approved_at))}</td>
+<td>${r.role === 'admin' ? '' : `<form method="post" action="/admin/users" class="inline"><input type="hidden" name="email" value="${esc(r.email)}">${r.status === 'active' ? '<button class="danger" name="action" value="revoke">Revoke</button>' : '<button class="ok" name="action" value="activate">Let in</button>'}</form>`}</td></tr>`).join('')}</table>
+<h2>Add someone</h2><form method="post" action="/admin/users"><input type="hidden" name="action" value="add"><p><input name="email" type="email" required placeholder="name@gmail.com"></p><button>Add as active user</button></form>`);
+}
+
+async function form(request) {
+  if (!sameOrigin(request)) throw new HttpError(403, 'Cross-site request refused');
+  return Object.fromEntries(new URLSearchParams(await readText(request, 4096)));
+}
+
+export async function postRequests(request, env, admin) {
+  const f = await form(request);
+  const email = await decide(env, admin, String(f.id || ''), f.action);
+  if (f.action === 'approve') return approvedPage(env, email, env.PUBLIC_ORIGIN || new URL(request.url).origin);
+  return Response.redirect(new URL('/admin/requests', request.url).toString(), 303);
+}
+
+export async function postUsers(request, env, admin) {
+  const f = await form(request);
+  const email = String(f.email || '').trim().toLowerCase();
+  if (!email.includes('@') || email.length > 254) throw new HttpError(400, 'Bad email');
+  const t = Date.now();
+  if (f.action === 'add' || f.action === 'activate') {
+    await env.DB.prepare(`INSERT INTO users(email, role, status, created_at, approved_at, approved_by) VALUES (?, 'user', 'active', ?, ?, ?)
+      ON CONFLICT(email) DO UPDATE SET status='active', approved_at=excluded.approved_at, approved_by=excluded.approved_by, revoked_at=NULL`).bind(email, t, t, admin.email).run();
+    return approvedPage(env, email, env.PUBLIC_ORIGIN || new URL(request.url).origin);
+  }
+  if (f.action === 'revoke') {
+    await env.DB.prepare("UPDATE users SET status='revoked', revoked_at=? WHERE email=? AND role<>'admin'").bind(t, email).run();
+    return Response.redirect(new URL('/admin/users', request.url).toString(), 303);
+  }
+  throw new HttpError(400, 'Unknown action');
+}
+
+export async function postDevices(request, env, admin) {
+  const f = await form(request);
+  const revoke = f.action === 'revoke';
+  if (!revoke && f.action !== 'allow') throw new HttpError(400, 'Unknown action');
+  await env.DB.prepare('UPDATE devices SET revoked_at=?, revoked_by=? WHERE id=? AND email=?')
+    .bind(revoke ? Date.now() : null, revoke ? admin.email : null, String(f.id || ''), String(f.email || '')).run();
+  return Response.redirect(new URL('/admin/devices', request.url).toString(), 303);
+}
+
+/** Every mail the Worker made (alerts, access requests), newest first: the inbox when no email domain is set up. */
+export async function mailPage(request, env) {
+  const origin = env.PUBLIC_ORIGIN || new URL(request.url).origin;
+  const rows = (await env.DB.prepare('SELECT * FROM email_log ORDER BY id DESC LIMIT 100').all()).results;
+  // links to this site become clickable (Approve / Reject, revoke a device); everything else stays text
+  const linked = (text) => esc(text).replace(/https?:\/\/[^\s<]+/g, (u) => (u.startsWith(esc(origin) + '/') ? `<a href="${u}">${u}</a>` : u));
+  return page('Mail · Meowsic admin', `${adminNav()}<h1>Mail</h1><p class="muted">Every alert and access request, also when no email can be sent
+(${env.EMAIL ? 'email is set up' : 'no email domain set up: read them here'}). Kept 90 days.</p>
+${rows.map((m) => `<div class="card"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(fmtTime(m.at))} · ${m.sent ? 'sent' : m.error ? `not sent: ${esc(m.error)}` : 'not sent (kept here)'}</span>
+<pre>${linked(m.body)}</pre></div>`).join('') || '<p>No mail yet.</p>'}`);
+}

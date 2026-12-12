@@ -37,10 +37,11 @@ export function scoreBody(root, it, { perform = false } = {}) {
   let tune = it.measures ? { ...TUNES[it.tune], measures: structuredClone(it.measures) } : TUNES[it.tune];
   // a real score (from the Mac): its own MusicXML; notes for playback are read out of it
   const real = !tune;
-  let xmlText = '', info = null;
+  let xmlText = '', info = null, xmlEtag = null; // xmlEtag: the cloud Worker's ETag of the score (PUT sends it back as If-Match)
   const loadReal = async () => {
     const r = await fetch(`/api/items/${encodeURIComponent(it.id)}/musicxml`);
     if (!r.ok) throw new Error('Could not load this score from the Mac.');
+    xmlEtag = r.headers.get('etag');
     xmlText = classicXml(await r.text(), it);
     info = xmlInfo(xmlText);
     tune = { title: it.title, bpm: info.bpm, beats: info.beats, measures: [], real: true };
@@ -582,7 +583,9 @@ export function scoreBody(root, it, { perform = false } = {}) {
     // real scores: save edited MusicXML on the Mac (keeps the untouched original there), redraw, replay
     async setXml(text) {
       xmlText = text; info = xmlInfo(text); tune = { ...tune, bpm: info.bpm, beats: info.beats };
-      await fetch(`/api/items/${encodeURIComponent(it.id)}/musicxml`, { method: 'PUT', headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml' }, body: text });
+      const r = await fetch(`/api/items/${encodeURIComponent(it.id)}/musicxml`, { method: 'PUT', headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml', ...(xmlEtag ? { 'If-Match': xmlEtag } : {}) }, body: text });
+      if (r.ok) xmlEtag = r.headers.get('etag') || xmlEtag;
+      else toast((await r.json().catch(() => ({}))).detail || `Not saved (${r.status})`); // 412: changed elsewhere, 423: Edit notes open
       makePlayer(); await render();
     },
     // Edit notes (and its Lyrics mode): draw (and play) MusicXML that is not saved yet; reload() = back to what the Mac has

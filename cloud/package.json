@@ -1,0 +1,22 @@
+{
+  "name": "meowsic-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --env dev --local",
+    "test": "vitest run",
+    "e2e": "node e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "puppeteer-core": "^25.19.0",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.173.1"
+  },
+  "allowScripts": {
+    "workerd@1.20260815.1": true,
+    "workerd@1.20261208.1": true,
+    "esbuild@0.28.1": true,
+    "esbuild@0.28.2": true
+  }
+}

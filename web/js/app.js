@@ -124,7 +124,7 @@ export function renderSide() {
       <a class="nav${on(v === 'failed')}" href="#/failed"><span>Failed jobs</span></a>
       <a class="nav${on(v === 'beta' && (parts[1] || 'keyboard') === 'keyboard')}" href="#/beta/keyboard">${icon('piano')}<span>Keyboard</span></a>
     </nav>
-    <div class="side-foot ${store.mode}">${icon('wifi')}<span>${store.mode === 'server' ? 'Connected to the Mac' : store.mode === 'offline' ? (store.items().length ? 'Offline — your last copy' : 'Can’t reach the Mac') : 'Preview'}</span></div>`;
+    <div class="side-foot ${store.mode}">${icon('wifi')}<span>${store.mode === 'server' ? (store.cloud ? 'Connected' : 'Connected to the Mac') : store.mode === 'offline' ? (store.items().length ? 'Offline — your last copy' : 'Can’t reach the Mac') : 'Preview'}</span></div>`;
   $('#side-add').onclick = (e) => addMenu(e.currentTarget);
 
   const tab = (href, ic, label, active) => `<a href="${href}" class="${active ? 'on' : ''}">${icon(ic)}<span>${label}</span></a>`;
@@ -173,6 +173,8 @@ addEventListener('hashchange', route);
 if (/^#?\/?(library)?\/?$/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + HOME);
 // new scores from a finished job → offer tags for review
 addEventListener('meowsic-new-items', (e) => { if (e.detail?.length) import('./views/autotag.js').then((m) => m.autoTag(e.detail, { quiet: true })); });
+// the cloud version's notices (a feature that needs the Mac, a locked or changed score): store.js api()
+addEventListener('meowsic-notice', (e) => { if (e.detail) import('./ui.js').then((m) => m.toast(e.detail)); });
 route();
 
 // mock transcription progress: advance running jobs while the app is open

@@ -1,0 +1,181 @@
+# Meowsic on Cloudflare (`cloud/`)
+
+The Mac's FastAPI + SQLite server, rebuilt as one Cloudflare Worker on the **free plan**:
+Worker (thin storage / API, no heavy work) + **D1** (metadata) + **R2** (files) + **send_email** (alerts to the admin)
++ **Turnstile** (request access) + a **cron** trigger. The web app (`web/`) is unchanged apart from three small edits:
+it talks to the same `/api` paths and gets the same JSON. AI jobs stay on the Mac (helper: branch `cloudflare-mac`);
+score editing runs in the browser (Pyodide engine: branch `cloudflare-engine`).
+
+User steps (accounts, resources, secrets): **[SETUP.md](SETUP.md)**. Nothing here is deployed yet.
+
+## Architecture
+```
+iPhone / iPad / Mac browser ── PWA (web/, unchanged ES modules, sw.js)
+        │ https://<your host>   (one origin: app, /api, /admin, /request-access)
+        ▼
+Cloudflare Access (Google login, policy = named emails)  ── Bypass: /request-access, /api/request-access
+        │                                                 ── Service Token: /api/mac/*
+        ▼
+Worker  src/index.js   (run_worker_first: every request, pages too, passes it)
+  ├─ auth.js      verify Cf-Access-Jwt-Assertion (RS256, JWKS cache, aud / iss / exp) + D1 users allowlist
+  ├─ devices.js   device cookie mz_device, visit log, new-device alert (send_email → admin)
+  ├─ access.js    request access (Turnstile, rate limits, uniform reply) + signed single-use Approve / Reject
+  ├─ admin.js     /admin usage dashboard, requests, users, devices (admin only, POST + same-origin)
+  ├─ library.js   items, tags, plays, ink, settings, backup export, feedback, failures (D1)
+  ├─ scores.js    MusicXML in R2 with ETag / If-Match (412), history copies, 24 h Undo
+  ├─ files.js     pages / files / sung audio from R2 (range, ETag), sheet upload (type sniffing, size caps)
+  ├─ editsafe.js  edit sessions (423 lock, 2 min), Edit notes drafts
+  ├─ undo.js      Activities + 24 h Undo for the writes above; daily Final
+  ├─ jobs.js      job queue as the app sees it (create / list / cancel / upload / retry)
+  ├─ mac.js       /api/mac/*: the Mac helper (claim with lease, inputs, results, done / failed) + backup scope
+  └─ maconly.js   501 answers for what still needs the Mac or the browser engine
+        │
+        ├─ D1  "meowsic"        migrations/0001_init.sql
+        └─ R2  "meowsic-files"  (private; only through the Worker)
+```
+
+Why one Worker with static assets instead of a separate Pages project: one origin (cookies, `/api` same-origin, one
+Access application), and `run_worker_first` lets the Worker check sign-in and set the security headers on every
+response, the app shell included. Static assets on Workers are free like Pages.
+
+Free-plan limits it is built for: 10 ms CPU per request (no image / XML processing in the Worker; the library list
+and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a write bumps `cloud_meta.gen`),
+100 MB request bodies (uploads capped at 60 MB per sheet upload, 25 MB per page, 80 MB per audio file),
+100 k requests / day, D1 5 M rows read / 100 k written per day, R2 10 GB (the library is ~3.9 GB).
+
+## Security
+- **Sign-in, two locks**: Access stops strangers; the Worker verifies the Access JWT itself (RS256 against
+  `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached 10 min, refetched once on an unknown `kid`;
+  `aud` = the app's AUD tag, `iss` = the team URL, `exp` / `nbf` ± 60 s) and requires an `active` row in D1 `users`.
+  Revoking in D1 works at once. Admin = `role='admin'` (seeded: admin@example.com).
+- **Dev keys** only when `ENVIRONMENT="dev"` (only in `[env.dev]`) **and** the host is localhost / 127.0.0.1;
+  dev config on any other host refuses everything. Turnstile test secrets pass only in dev.
+- **Request access** is the only open path: Turnstile checked server-side, 5 / IP / hour + 30 / day overall, 4 KB body
+  cap, identical reply whether the email is known or not. Approve / Reject links carry an HMAC-signed, single-use
+  (nonce cleared in the same UPDATE), 7-day token; opening the link needs the admin's sign-in and only shows buttons;
+  the change is a same-origin POST. Approve does not touch Cloudflare's API (no API token in the Worker): the page
+  shows the one manual step (add the email to the Access policy) and a ready-to-copy invite.
+- **Mail**: every alert / request mail is also kept in D1 `email_log` and shown at `/admin/mail` (admin only), so it
+  all works before a domain with Email Routing exists (then nothing is sent; see SETUP.md).
+- **Devices**: random 128-bit id in `mz_device` (HttpOnly, Secure, SameSite=Lax, 400 days). New device for a user →
+  one email to the admin with who / where (city, country, IP) / device / time and a link to revoke it; at most 5
+  alerts per user and 20 overall per hour. A revoked device gets 403 on everything.
+- **Mac helper**: bearer token, only its SHA-256 is a secret (`MAC_HELPER_TOKEN_SHA256`, `MAC_BACKUP_TOKEN_SHA256`),
+  constant-time compare, separate scopes, bad tokens rate limited per IP; inputs readable only while the job's lease is
+  held; results limited to fixed names, sniffed types and sizes per job kind.
+- **Headers**: CSP everywhere (app: `script-src 'self'` + SHA-256 hashes of index.html's two inline scripts, computed
+  at serve time; `'wasm-unsafe-eval'` for Pyodide; no `unsafe-eval`, no inline scripts otherwise; `frame-ancestors
+  'none'`), HSTS, nosniff, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, COOP. Item files: fixed types,
+  `sandbox` CSP, unknown types as attachments, no paths outside the item.
+- **Escaping**: every server-rendered page escapes all values (`html.js esc`); titles from Facebook / YouTube, emails and
+  user agents never reach HTML unescaped.
+- **Logs**: the Worker never logs bodies; errors log only their kind and the path shape (ids replaced). No lyric text.
+
+## Endpoint table (every `/api` call in `web/js`, classified)
+**(a) in the Worker now**
+
+| Endpoint | Notes |
+|---|---|
+| `GET /api/health` | `{ok, cloud: true, user}`; the app's store runs in its normal **server** mode (`store.cloud` = true) |
+| `GET /api/backup` | the store's boot (cached in R2) |
+| `GET/POST /api/items`, `GET/PATCH /api/items/{id}` | PATCH: Activities + Undo (fields), view-only keys keep Last modified; `POST {fromItemId, musicxmlText}` = new version |
+| `POST /api/items/version · trash · restore · purge` | purge only from the Trash; R2 files deleted |
+| `POST /api/printed` | |
+| `GET/POST /api/tags`, `POST /api/tags/set`, `PATCH/DELETE /api/tags/{name}` | Undo for tag changes |
+| `GET/POST /api/plays` | |
+| `GET /api/items/{id}/annotations[/{page}]`, `PUT …/annotations/{page}` | ink |
+| `GET /api/items/{id}/pages/{n}`, `/thumb/{n}`, `/file/{rel}`, `/vocal` | R2; ETag / 304, Range; thumb = the page (or `thumbs/<id>/<n>.jpg` if the exporter made one) |
+| `POST /api/sheets` | images only (JPEG, PNG, WebP, GIF, HEIC, TIFF, sniffed); PDF → 501 (needs the Mac) |
+| `GET/PUT /api/items/{id}/musicxml`, `POST …/musicxml/revert` | ETag; PUT needs `If-Match` (428 / 412); revert puts back the original bytes |
+| `GET/POST /api/items/{id}/editsession`, `POST …/editsession/end` | 423 lock for other writers, 2 min expiry |
+| `GET/POST/DELETE /api/items/{id}/editnotes/draft`, `GET …/draft/{session}` | drafts (D1 + R2) |
+| `GET/PUT /api/settings` | |
+| `GET/POST /api/activity`, `POST /api/activity/{id}/undo` | 24 h Undo for: fields, trash, restore, created, musicxml; jobs: stop / trash what they made |
+| `GET/POST /api/jobs`, `POST /api/jobs/upload`, `GET /api/jobs/{id}`, `POST …/cancel · dismiss` | queued for the Mac helper |
+| `GET/POST /api/feedback`, `GET/PATCH/DELETE /api/feedback/{id}` | |
+| `GET /api/failures`, `POST /api/failures/{id}/retry` | |
+| `GET /api/admin/usage` | new, admin only |
+
+**(b) the browser engine (M-PY, Pyodide)** — the Worker answers `501 {engine: true, detail}` until the engine handles
+them in the page: `POST /api/items/{id}/editnotes`, `…/editnotes/preview`, `…/editnotes/clip` (Edit notes),
+`GET/POST …/simplepiano[/preview]`, `GET/POST …/check` (Check bars), `…/lyrics[/preview|/sheet]`,
+`GET …/score-chords`, `POST …/credit`. Also the XML touches the Mac did on save: `keep_header` on PUT musicxml and the
+lyrics carry on revert (`scorecarry.py`) — the engine applies them before it PUTs.
+
+**(c) Mac only for now** — `501 {macOnly: true, feature, detail}`, shown as a toast (store.js `meowsic-notice`, or the
+view's own error toast): `/api/photos/*` (Add sheet music from Photos), `/api/organize*`, `/api/completeinfo*`,
+`/api/cleanup/*`, `/api/daily-cleanup/*`, `/api/sheets/{id}/split · make-sheets · unmake` (Books → sheets),
+`POST /api/items/{id}/join`, `/pages/arrange`, `/pages/{n}/trim · untrim · title · original`, `/items/{id}/crops`,
+`/api/chords/search · fetch`, `/api/ai/*` (AI tags), `/api/versions`, `POST /api/backup/import · snapshot`,
+`POST /api/items/{id}/sing` (use `POST /api/jobs {kind: 'sing'}`), PDF uploads.
+
+## Mac helper API (`/api/mac/*`)
+As in the Build plan contract, plus details the contract left open:
+- `POST /api/mac/jobs/claim {kinds}` → `{job: {id, kind, title, source, outputs, params, inputs, lease}, leaseSeconds: 300}`.
+  A job whose lease ran out is claimable again (max 3 attempts; the cron then marks it failed). `lease` is optional
+  proof for later calls: send `X-Lease-Id: <lease>` and a stale holder gets 409.
+- Params the helper reads (M-MAC `mac/README.md`): all kinds `outputs`; transcribe `url` | upload, `artist`, `tags`;
+  omr `sheetTitle`, `artist`, `tags`; sing `voice`, `octave`, `bpm`, `scoreTitle`; version `sourceVersion`, `key`,
+  `bpm`, `sourceUrl`, `artist`, `tags`. (The helper does not take `lyrics` jobs yet: they stay queued.)
+- Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version, lyrics),
+  `page-<n>.<ext>` (omr: the sheet; lyrics: the words sheet), `upload.<ext>` (audio upload; `params.upload`).
+  Transcribe links come as `params.url` (YouTube / Facebook only).
+- Heartbeat `{progress 0..1, message, stage?}` → 409 `{cancelled: true}` when the user cancelled, `{lost: true}` when
+  the lease is gone.
+- Result names (`PUT /api/mac/jobs/<id>/files/<name>`, raw body):
+
+  | kind | names | checks |
+  |---|---|---|
+  | transcribe, version | `<version>.musicxml`, `.mid`, `.pdf` (version ∈ original, vocal, lead, duet, accomp, clear, pro, easy) | MusicXML ≤ 10 MB with `<score-partwise`; MIDI ≤ 2 MB `MThd`; PDF ≤ 30 MB `%PDF-` |
+  | omr | the same + `<version>.check.json`, `<version>.check-p<N>.jpg` (Check bars data, ≤ 15 MB JPEG) | same |
+  | lyrics | `score.musicxml` | same |
+  | sing | `vocal.m4a` (≤ 60 MB, `ftyp`), `vocal.wav` (≤ 95 MB, RIFF/WAVE) | |
+  | tags, organize | `result.json` (≤ 1 MB, valid JSON) | |
+- `done {result}`: transcribe / omr / version → M-MAC's shape `result.scores = [{version, title, artist, album, tags,
+  key, bpm, staves, source, sourceUrl, files: {musicxml, midi?, pdf?, check?, checkPages?}}]` (file names of uploaded
+  results); one new score item each (one song group; files copied to `items/<id>/<id>.musicxml|.mid|.pdf`, check data
+  keeps its names). Without `scores`: one score per uploaded `<version>.musicxml`. The job's `result` = the new ids.
+  sing: `result.vocal = {files: {m4a, wav?}, bpm}`. lyrics → replaces the score's MusicXML (history copy
+  + Undo; 423 while Edit notes is open: retry later). sing → `vocalAudio` (+ `result.bpm` as `vocalBpm`).
+  tags / organize → `result.json` (or `result`) stored as the job result.
+- `failed {error}` (≤ 500 chars) → job failed + a Failed jobs row (retry from the app).
+- Backup scope: `GET /api/mac/backup/tables` → `{tables: [{name, sql, rows}], indexes: [sql]}`, `…/table/<name>?after=<rowid>&limit=500` (≤ 1000, `{rows, next}`;
+  rows carry `_rowid`), `…/r2?cursor=&prefix=` (1000 per page), `…/r2/<key>`.
+
+## Data mapping (Mac → Cloudflare; the exporter is M-MAC's job)
+| Mac (`~/Documents/Meowsic`) | Cloudflare |
+|---|---|
+| `meowsic.db` tables in `server/schema.sql` (item, sheet, sheet_page, chord_chart, score, tag, item_tag, annotation, play_session, job, activity, setting, edit_session and the Clean up tables) | D1, **same table and column names** (copy rows 1:1; keep `tag` rows in rowid order: it is the tag order) |
+| `feedback`, `feedback_history`, `failure`, `info_mark`, `photo_handled`, `photo_check` (made in code) | D1, same columns |
+| `items/<folder>/<file>` (folder = the id; older `<id> <title>`; books `Books/<name>`) | R2 `items/<item id>/<file>` — the **file name is kept** (the rows that name files stay valid); `item.folder` may stay as it is (unused for keys) |
+| `items/<folder>/.history/*` | not copied (Undo history starts fresh; history copies live in R2 `history/<id>/…` for 24 h) |
+| `drafts/<item>/draft-<session>.json` (+ `.musicxml`) | D1 `edit_draft` + R2 `drafts/<item>/<session>.musicxml` (optional: drafts are short-lived) |
+| `work/` (job folders), `backups/`, `history/`, `certs/`, `Meowsic.store*` | not copied |
+| job table: queued / running rows | copy as `failed` or leave out (the Mac helper starts fresh) |
+| — | new in D1: `users`, `devices`, `visits`, `access_requests`, `rate`, `email_log`, `item_file` (fill one row per R2 object: item_id, name, key, size, type, sha256), `job_input`, `job_output`, `cloud_meta` |
+| — | R2 `cache/` (rebuilt), `jobs/<id>/in|out/…` (job files, removed 3–10 days after the job ends), `thumbs/<id>/<n>.jpg` (optional small page copies) |
+
+`sheet_page.sha256` keeps blocking duplicate uploads. After an import run `UPDATE cloud_meta SET value=value+1 WHERE
+key='gen'` (or any write) so the cached list is rebuilt.
+
+## Local development and tests
+```sh
+cd cloud
+npm install                 # dev dependencies only (wrangler, vitest, @cloudflare/vitest-pool-workers, puppeteer-core)
+npm test && npm run e2e     # unit tests (workerd), then headless Chrome against wrangler dev
+```
+- `npm test`: 8 files, ~80 tests in workerd with local D1 / R2 (a fresh RSA key per run signs test JWTs).
+- `npm run e2e`: applies the migrations to a temp folder, starts `wrangler dev --env dev --local` on a free port,
+  drives headless Chrome (`/Applications/Google Chrome.app`), then kills the server and deletes the temp data.
+  `SHOTS=<dir>` keeps screenshots.
+- By hand: `npm run dev` (`wrangler dev --env dev --local`, data in `.wrangler/state`; first
+  `npx wrangler d1 migrations apply DB --local --env dev`). Sign in by setting a `CF_Authorization` cookie with a JWT
+  signed by a key whose public JWK set you pass as `DEV_JWKS` (`--env-file`); see `e2e/run.mjs`.
+- Never `wrangler deploy --env dev`: the dev config has the test keys.
+
+## Not done yet / known gaps
+- PDF → pages, thumbnails, crops, OCR titles and every Manage library tool: Mac only (501).
+- No image resizing (free plan): thumbs are the full page unless the exporter adds `thumbs/`.
+- iPadOS Safari reports a Mac user agent: the dashboard shows those iPads as "Mac" (the device id still tells them apart).
+- When the Access session expires, API calls fail like a network error (the app shows Offline); a reload signs in again.
+- SHA-256 of a large upload counts against the 10 ms CPU budget; typical phone pages (2–4 MB) are fine.

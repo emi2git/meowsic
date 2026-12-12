@@ -54,6 +54,15 @@ Views (`web/js/views/`):
 - **UI preview**: `scripts/dev-server --preview` (= `python3 serve.py <port>`), then open `/?preview=1`. It needs no server: the sample library lives in the browser (store mode `mock`), and `/api/health` says `{ok: false, mock: true}`. Without `?preview` it is an empty offline app.
 - **First setup in a new worktree**: symlink the ignored folders from the live checkout: `server/.venv`, `tests/e2e/node_modules`, `omr/.venv`, `transcribe/.venv`.
 
+## Cloudflare version (`cloud/`, branch `cloudflare`, not live)
+- The same `/api` as one Cloudflare Worker (free plan) + D1 + R2, with Access (Google) sign-in, a D1 users allowlist,
+  request access, a usage dashboard (`/admin`) and new-device alerts. The web app uses it in its normal server mode
+  (`store.cloud` when health says `{cloud: true}`). AI jobs stay on the Mac (`/api/mac/*`, helper on branch
+  `cloudflare-mac`); score editing runs in the browser (branch `cloudflare-engine`).
+- Read `cloud/README.md` (architecture, endpoint table, data mapping, Mac helper contract) and `cloud/SETUP.md` (every
+  step the user does: Cloudflare / Google accounts, resources, secrets). Tests: `cd cloud && npm test && npm run e2e`.
+- Never deploy, create Cloudflare resources or upload library content without the user; only `wrangler dev --local`.
+
 ## Remote access (Tailscale)
 - https://meowsic-mac.tailf62bf.ts.net — tailnet only (`tailscale serve` → `https+insecure://localhost:5180`, Let's Encrypt cert from Tailscale). **Funnel is OFF; never enable it.** Devices: meowsic-mac, iphone184, ipad163.
 - Homebrew `tailscale`, rootless, userspace-networking. State, socket, log: `~/Library/Application Support/Tailscale-Meowsic/`. LaunchAgent `~/Library/LaunchAgents/com.emi.tailscaled.plist` (RunAtLoad, KeepAlive).

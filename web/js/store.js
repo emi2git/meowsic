@@ -1,5 +1,6 @@
 // The library store. Three modes:
-//  - server:  the Meowsic server on the Mac answers /api; every change is sent there too
+//  - server:  the Meowsic server on the Mac answers /api; every change is sent there too (or the same /api served
+//             by the Cloudflare Worker in cloud/: then store.cloud is true)
 //  - offline: the Mac can't be reached; the last copy of the library is used and changes wait
 //             in an outbox until the Mac is back
 //  - mock:    the UI preview without a server (sample data kept in this browser)
@@ -23,8 +24,9 @@ const ls = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch 
 // a fetch that gives up after ms (AbortSignal.timeout is missing on older iOS)
 const timed = (url, ms, opts = {}) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t)); };
 // does the Mac answer? (never from the service worker's cache: sw.js leaves /api/health alone)
+let cloud = false; // the Mac's API served by the Cloudflare Worker (cloud/): health says {cloud: true}
 async function ping() {
-  try { const h = await timed('/api/health', 4000, { cache: 'no-store' }); return h.ok && !!(await h.json()).ok; } catch { return false; }
+  try { const h = await timed('/api/health', 4000, { cache: 'no-store' }); if (!h.ok) return false; const j = await h.json(); cloud = !!j.cloud; return !!j.ok; } catch { return false; }
 }
 const connSubs = new Set();
 function setMode(m) { if (m === mode) return; mode = m; connSubs.forEach((f) => f(m)); if (m === 'offline') subs.forEach((f) => f()); }
@@ -47,6 +49,8 @@ async function api(method, path, body, { queue = true } = {}) {
   } catch (e) {
     if (queue && !e.status) { const box = ls.get(OUTBOX) || []; box.push([method, path, body]); ls.set(OUTBOX, box); }
     if (e.status) console.warn('Meowsic:', e.message);
+    // the cloud version: a feature that still needs the Mac (501), a locked or changed score (423 / 412): say so
+    if ([412, 423, 501].includes(e.status)) dispatchEvent(new CustomEvent('meowsic-notice', { detail: e.message }));
     else if (mode === 'server' && !(await ping())) setMode('offline');
     return null;
   }
@@ -271,6 +275,7 @@ export const store = {
 
   // where things come from
   get mode() { return mode; },
+  get cloud() { return cloud; },
   get lastSync() { return lastSync; },
   get waiting() { return (ls.get(OUTBOX) || []).length; },
   thumbUrl(it, page = 1, w = 240) { return mode === 'server' && it.pageFiles?.length ? `/api/items/${encodeURIComponent(it.id)}/thumb/${page}?w=${w}&v=${it.updatedAt || 0}` : null; },
