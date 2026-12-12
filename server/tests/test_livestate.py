@@ -48,7 +48,7 @@ def test_quiet_lists_sessions_and_clients(app, data, local):
     c.execute('INSERT INTO edit_session(id, item_id, started_at, beat_at) VALUES (?,?,?,?)', ('s-1', 'm-live', now_ms() - 60_000, now_ms() - 5_000))
     c.execute('INSERT INTO edit_session(id, item_id, started_at, beat_at) VALUES (?,?,?,?)', ('s-2', 'm-old', now_ms() - 900_000, now_ms() - 300_000))
     c.commit(); c.close()
-    with TestClient(app, client=('192.168.1.11', 1)) as ipad:
+    with TestClient(app, client=('192.0.2.11', 1)) as ipad:
         ipad.get('/api/items')
         ipad.get('/api/health')  # a background poll: not "activity"
     with TestClient(app, client=('100.119.142.72', 1)) as phone:
@@ -56,12 +56,12 @@ def test_quiet_lists_sessions_and_clients(app, data, local):
     d = local.get('/api/deploy/quiet').json()
     assert [s['itemId'] for s in d['sessions']] == ['m-live']
     cl = {x['ip']: x for x in d['clients']}
-    assert cl['192.168.1.11']['lastRequest'] and cl['192.168.1.11']['lastWrite'] is None
+    assert cl['192.0.2.11']['lastRequest'] and cl['192.0.2.11']['lastWrite'] is None
     assert cl['100.119.142.72']['lastRequest'] is None
     assert d['now'] - d['startedAt'] >= 0
     # deploy_quiet reads it: the session and the iPad block; this Mac's own address doesn't
     s, up, req, wr, who = dq.from_server(d, set())
-    assert [x[0] for x in s] == ['m-live'] and req is not None and req < 60 and who == '192.168.1.11' and wr is None
+    assert [x[0] for x in s] == ['m-live'] and req is not None and req < 60 and who == '192.0.2.11' and wr is None
 
 
 def test_backup_endpoint(app, data, local):
@@ -150,11 +150,11 @@ def test_server_answer_blocks(tmp_path, fake):
     srv, url = fake
     t = time.time()
     _Fake.answer = (200, _state(sessions=[{'itemId': 'm-1', 'beatAt': 1}],
-                                clients=[{'ip': '192.168.1.11', 'lastRequest': t - 30, 'lastWrite': t - 30}]))
+                                clients=[{'ip': '192.0.2.11', 'lastRequest': t - 30, 'lastWrite': t - 30}]))
     why = dq.check(_nodata(tmp_path), url=url)
     assert len(why) == 3 and 'edit session' in why[0] and '5 quiet minutes' in why[1] and '2 minutes' in why[2]
-    _Fake.answer = (200, _state(clients=[{'ip': '192.168.1.11', 'lastRequest': t - 30, 'lastWrite': None}]))
-    assert dq.check(_nodata(tmp_path), own=['192.168.1.11'], url=url) == []  # this Mac's own address
+    _Fake.answer = (200, _state(clients=[{'ip': '192.0.2.11', 'lastRequest': t - 30, 'lastWrite': None}]))
+    assert dq.check(_nodata(tmp_path), own=['192.0.2.11'], url=url) == []  # this Mac's own address
 
 
 def test_fresh_server_is_not_quiet(tmp_path, fake):

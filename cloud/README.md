@@ -95,11 +95,14 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
   held; results limited to fixed names, sniffed types and sizes per job kind.
 - **Before routing** (`index.js preflight`): any var still holding `REPLACE_` → 503 (fail closed); production
   answers only the host of `PUBLIC_ORIGIN` (else 421; no `PUBLIC_ORIGIN` → 503); raw paths with `%2f`, `%5c`,
-  `%2e%2e`, `%00`, a backslash or `.` / `..` segments → 400. The open paths are exact matches (`/request-access`,
-  `/api/request-access`); anything below them needs sign-in.
+  `%2e%2e`, `%00`, a backslash or `.` / `..` segments → 400. The open Worker paths are exact matches
+  (`/request-access`, `/api/request-access`: GET = the Turnstile site key, POST = a request); anything else below them
+  needs sign-in. The request page itself is static (`web/request-access/`, served without the Worker; headers from
+  `web/_headers`): SETUP "Known risk: request flooding".
 - **Owner** (`OWNER_EMAIL`): cannot be revoked, and only the owner can revoke the owner's devices. No role changes in
   the UI (admins are made in D1 only).
-- **Request access**: the overall daily cap counts only requests that passed Turnstile; Turnstile's `hostname` must
+- **Request access**: the overall daily cap counts only new requests that passed Turnstile (an email already a user
+  or already waiting is a no-op before any counter); Turnstile's `hostname` must
   be this site's; links in the requester's note are defanged (`hxxp`-style: `[:]//`, `[.]`) in the admin mail.
 - **Per-user caps**: 3000 writes and 1.5 GB uploaded per user per day (429), so one account cannot use up the free
   plan's D1 writes for everyone.

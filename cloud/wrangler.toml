@@ -9,11 +9,14 @@ workers_dev = true             # production runs on https://meowsic.<account-sub
 preview_urls = false           # no per-version preview hostnames (they would be other, unprotected names)
 
 # web/ is served by this Worker (Workers Static Assets: the Pages equivalent on one origin). run_worker_first:
-# every request (pages too) passes the sign-in check and gets the security headers.
+# every request (pages too) passes the sign-in check and gets the security headers, EXCEPT the static request-access
+# page (web/request-access/: no Worker run for an anonymous visitor, so a flood of page views does not use up the
+# 100 k Worker requests a day; its headers come from web/_headers). A path there with no file still runs the Worker
+# (401). Only POST /api/request-access runs the Worker. SETUP "Known risk: request flooding".
 [assets]
 directory = "../web"
 binding = "ASSETS"
-run_worker_first = true
+run_worker_first = ["/*", "!/request-access", "!/request-access/*"]
 not_found_handling = "none"
 
 [vars]
@@ -59,7 +62,7 @@ routes = []
 [env.dev.assets]
 directory = "../web"
 binding = "ASSETS"
-run_worker_first = true
+run_worker_first = ["/*", "!/request-access", "!/request-access/*"]
 not_found_handling = "none"
 
 [env.dev.vars]

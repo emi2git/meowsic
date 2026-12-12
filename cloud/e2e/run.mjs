@@ -56,6 +56,46 @@ async function main() {
     page.on('pageerror', (e) => console.log('  page error:', String(e.message).slice(0, 200)));
     return { ctx, page };
   };
+  // ---------- request access: a static page (no Worker run, headers from web/_headers); only the POST runs the Worker
+  {
+    console.log('request access (static page)');
+    const g = await fetch(`${base}/request-access`, { redirect: 'manual' });
+    check(g.status === 307 && g.headers.get('location') === '/request-access/', '/request-access → /request-access/ (asset redirect)');
+    const r = await fetch(`${base}/request-access/`);
+    const html = await r.text();
+    check(r.status === 200 && html.includes('id="turnstile"') && !html.includes('data-sitekey'), 'the static page is served (not the Worker-rendered one)');
+    const csp = r.headers.get('content-security-policy') || '';
+    check(csp.includes("script-src 'self' https://challenges.cloudflare.com") && csp.includes("frame-ancestors 'none'") && r.headers.get('x-frame-options') === 'DENY'
+      && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=31536000/.test(r.headers.get('strict-transport-security') || ''), 'static page: security headers from web/_headers');
+    const miss = await fetch(`${base}/request-access/nothing-here`);
+    check(miss.status === 404 && (miss.headers.get('content-security-policy') || '').includes("default-src 'none'"), 'a missing file below /request-access/: 404 from the assets, with headers');
+    const key = await (await fetch(`${base}/api/request-access`)).json();
+    check(key.siteKey === '1x00000000000000000000AA', 'GET /api/request-access: the site key (dev: no static key.json)');
+    // Chrome: the widget gets the key and the form posts (Turnstile itself stubbed: no network in tests)
+    const ctx = await browser.createBrowserContext();
+    const page = await ctx.newPage();
+    const errs = [];
+    page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) errs.push(m.text().slice(0, 160)); });
+    await page.setRequestInterception(true);
+    page.on('request', (q) => {
+      if (q.url().startsWith('https://challenges.cloudflare.com/turnstile/v0/api.js')) {
+        return q.respond({ status: 200, contentType: 'text/javascript', body: "self.turnstile = { render(el, o) { el.dataset.key = o.sitekey; const i = document.createElement('input'); i.type = 'hidden'; i.name = 'cf-turnstile-response'; i.value = 'stub'; el.append(i); } };" });
+      }
+      q.continue();
+    });
+    await page.goto(`${base}/request-access`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('#turnstile[data-key]', { timeout: 10000 }).catch(() => {});
+    check(await page.$eval('#turnstile', (e) => e.dataset.key) === '1x00000000000000000000AA', 'Chrome: the widget is rendered with the site key');
+    await page.type('input[name=email]', 'asker@example.com');
+    await Promise.all([page.waitForNavigation(), page.click('button[type=submit]')]);
+    check((await page.content()).includes('If this address can be invited'), 'Chrome: the form posts to the Worker and gets the uniform reply');
+    check(errs.length === 0, `request page: no CSP errors${errs.length ? ': ' + errs[0] : ''}`);
+    const rows = sql("SELECT COUNT(*) AS n FROM access_requests WHERE email='asker@example.com'");
+    check(rows[0].n === 1, 'the request is stored once');
+    sql("DELETE FROM access_requests WHERE email='asker@example.com'"); // the admin badge check below counts its own
+    await ctx.close();
+  }
+
   const shot = async (page, name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 
   // 1. device A (Mac): sign in, the library loads against the Worker

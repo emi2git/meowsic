@@ -276,12 +276,16 @@ async function handle(request, env, ctx) {
   const path = url.pathname;
   const method = request.method;
 
-  // open: request access (Access Bypass policy on exactly these two paths)
+  // open: request access (Access Bypass policy on these two paths). The page itself is static (web/request-access/,
+  // served without the Worker: wrangler.toml run_worker_first); the Worker answers /request-access only where no static
+  // asset is in front of it (unit tests). GET /api/request-access = the Turnstile site key, for a deploy without the
+  // static web/request-access/key.json (dev; SETUP step 7).
   if (path === '/request-access') {
     if (method !== 'GET') return json({ detail: 'Method not allowed' }, 405);
     return withHeaders(requestPage(env), CSP_REQUEST);
   }
   if (path === '/api/request-access') {
+    if (method === 'GET') return withHeaders(json({ siteKey: env.TURNSTILE_SITE_KEY || '' }), CSP_JSON);
     if (method !== 'POST') return json({ detail: 'Method not allowed' }, 405);
     const res = await postRequestAccess(request, env);
     return withHeaders(res, (res.headers.get('content-type') || '').includes('html') ? CSP_REQUEST : CSP_JSON);
@@ -351,6 +355,7 @@ export async function daily(env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM visits WHERE last < ?').bind(t - 90 * DAY),
     env.DB.prepare('DELETE FROM email_log WHERE at < ?').bind(t - 90 * DAY),
+    env.DB.prepare('DELETE FROM r2_gone WHERE at < ?').bind(t - DAY),
     env.DB.prepare('DELETE FROM edit_session WHERE beat_at < ?').bind(t - DAY),
     env.DB.prepare("UPDATE access_requests SET status='expired', nonce='' WHERE status='pending' AND at < ?").bind(t - 30 * DAY),
     env.DB.prepare(`UPDATE job SET status='failed', done_at=?1, lease_until=NULL, log=json_insert(log, '$[#]', json_object('t', ?1, 'msg', 'Failed: the Mac stopped working on it ${3} times'))

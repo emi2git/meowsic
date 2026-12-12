@@ -1,5 +1,6 @@
 """Chord search/fetch: parsers on fixed HTML, the endpoints (network stubbed), and live smoke tests."""
 import html
+import ipaddress
 import json
 import socket
 from pathlib import Path
@@ -171,3 +172,75 @@ def test_web_chord_chart_never_saved_empty(client):
     assert 'new words' not in act['detail'] and act['title'] == 'X'
     assert client.post(f'/api/activity/{act["id"]}/undo', json={}).status_code == 200
     assert client.get(f'/api/items/{it["id"]}').json()['text'] == '[C]la'
+
+
+# ---------- SSRF guard: redirects are followed by hand, each hop checked ----------
+
+class _Resp:
+    def __init__(self, status, location=None, text='ok'):
+        self.status_code, self.text = status, text
+        self.headers = {'location': location} if location else {}
+        self.is_redirect = status in (301, 302, 303, 307, 308) and bool(location)
+
+
+def _net(monkeypatch, answers, addrs=None):
+    """httpx.get answers by URL; DNS answers by host (default: a public address)."""
+    seen = []
+    def fake_get(url, **kw):
+        assert kw.get('follow_redirects') is False
+        seen.append(url)
+        return answers[url]
+    def fake_dns(host, *a, **kw):
+        return [(2, 1, 6, '', ((addrs or {}).get(host, '104.16.0.1'), 443))]
+    monkeypatch.setattr(chords.httpx, 'get', fake_get)
+    monkeypatch.setattr(chords.socket, 'getaddrinfo', fake_dns)
+    return seen
+
+
+def test_get_follows_allowed_redirects(monkeypatch):
+    seen = _net(monkeypatch, {
+        'https://hopamchuan.com/a': _Resp(301, '/b'),
+        'https://hopamchuan.com/b': _Resp(302, 'https://tabs.ultimate-guitar.com/c'),
+        'https://tabs.ultimate-guitar.com/c': _Resp(200, text='chart'),
+    })
+    assert chords.get('https://hopamchuan.com/a') == 'chart'
+    assert seen == ['https://hopamchuan.com/a', 'https://hopamchuan.com/b', 'https://tabs.ultimate-guitar.com/c']
+
+
+@pytest.mark.parametrize('target', [
+    'https://169.254.169.254/latest/meta-data/', 'http://hopamchuan.com/x', 'https://evil.example.com/',
+    'https://localhost/', 'https://127.0.0.1:5180/api/health', 'https://hopamchuan.com:8443/x',
+    'https://user:pw' + '@hopamchuan.com/x', 'file:///etc/passwd',
+])
+def test_get_refuses_redirect_off_the_allowed_hosts(monkeypatch, target):
+    seen = _net(monkeypatch, {'https://hopamchuan.com/a': _Resp(302, target)})
+    with pytest.raises(RuntimeError, match='Refused'):
+        chords.get('https://hopamchuan.com/a')
+    assert seen == ['https://hopamchuan.com/a']  # the bad hop is never requested
+
+
+# private, loopback, link-local, ULA and CGNAT ranges (made from the networks: no LAN-looking literals in this public repo)
+_PRIVATE = [str(ipaddress.ip_network(n)[5]) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7')]
+
+
+@pytest.mark.parametrize('ip', _PRIVATE + ['127.0.0.1', '169.254.169.254', '::1', 'fe80::1'])
+def test_get_refuses_hosts_resolving_to_private_addresses(monkeypatch, ip):
+    seen = _net(monkeypatch, {'https://hopamchuan.com/a': _Resp(302, 'https://tabs.ultimate-guitar.com/x')},
+                addrs={'tabs.ultimate-guitar.com': ip})
+    with pytest.raises(RuntimeError, match='public address'):
+        chords.get('https://hopamchuan.com/a')
+    assert seen == ['https://hopamchuan.com/a']
+
+
+def test_get_caps_redirects(monkeypatch):
+    answers = {f'https://hopamchuan.com/{i}': _Resp(302, f'/{i + 1}') for i in range(10)}
+    seen = _net(monkeypatch, answers)
+    with pytest.raises(RuntimeError, match='Too many redirects'):
+        chords.get('https://hopamchuan.com/0')
+    assert len(seen) == chords.MAX_REDIRECTS + 1
+
+
+def test_fetch_song_refuses_a_redirect_to_the_mac(monkeypatch):
+    _net(monkeypatch, {'https://hopamchuan.com/song/1/x': _Resp(307, 'https://127.0.0.1:5180/api/backup')})
+    with pytest.raises(RuntimeError, match='Refused'):
+        chords.fetch_song('https://hopamchuan.com/song/1/x')

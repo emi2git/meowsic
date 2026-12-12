@@ -9,7 +9,8 @@
 //   - ops are reserved in small blocks per request (BLOCK) and what a request did not use is given back at its end
 //     (Meter.settle). If that give-back is lost, the meter only over-counts (safe side).
 //   - bytes: a put reserves (new size − old size) in r2_stored before it runs (old size from a list / head in the same
-//     request, or a head); a failed put gives it back; a delete subtracts the sizes. The daily cron sets the exact
+//     request, or a head); a failed put gives it back; a delete subtracts the sizes,
+//     each object version once (r2_gone: two purges at the same time can't subtract it twice). The daily cron sets the exact
 //     number from a full R2 list (reconcile) and keeps the difference as `drift`.
 // D1 writes: about one per request that touches R2 (the free plan allows 100 k per day; Workers allow 100 k requests).
 import { HttpError } from './http.js';
@@ -46,6 +47,7 @@ export class Meter {
     this.left = { a: 0, b: 0 };
     this.month = null;
     this.sizes = new Map(); // key → size seen in this request (list / head / get / put / delete)
+    this.versions = new Map(); // key → the R2 object version that size belongs to
   }
 
   /** Reserve n operations of class 'a' | 'b'; throws the budget error past the cap. */
@@ -81,6 +83,17 @@ export class Meter {
     }
   }
 
+  /** Deleted objects ({key, version, size}): subtract each once, even when two requests delete it at the same time
+   *  (the first to record key + version in r2_gone subtracts; the other one finds the row and does not). */
+  async freeOnce(gone, t = this.now()) {
+    if (!gone.length) return;
+    const st = this.db.prepare('INSERT INTO r2_gone(key, version, at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING RETURNING key');
+    const res = await this.db.batch(gone.map((g) => st.bind(g.key, g.version, t)));
+    let freed = 0;
+    res.forEach((r, i) => { if (r.results?.length) freed += gone[i].size; });
+    await this.addBytes(-freed);
+  }
+
   async addBytes(delta) {
     if (!delta) return;
     await this.db.prepare('UPDATE r2_stored SET bytes = MAX(0, bytes + ?1) WHERE id=1').bind(delta).run();
@@ -98,11 +111,12 @@ function sizeOf(value, hint) {
 
 /** The R2 binding as the app sees it: same calls, each counted (and refused past the caps). Standard class only. */
 export function meteredBucket(raw, meter) {
+  const seen = (key, o) => { meter.sizes.set(key, o ? o.size : 0); if (o) meter.versions.set(key, o.version); else meter.versions.delete(key); };
   const known = async (key) => {
     if (meter.sizes.has(key)) return meter.sizes.get(key);
     await meter.reserve('b');
     const h = await raw.head(key);
-    meter.sizes.set(key, h ? h.size : 0);
+    seen(key, h);
     return h ? h.size : 0;
   };
   const wrapUpload = (up, old) => {
@@ -120,7 +134,7 @@ export function meteredBucket(raw, meter) {
         await meter.reserve('a');
         const obj = await up.complete(list);
         await meter.addBytes(obj.size - parts - old); // the old object (if any) is replaced
-        meter.sizes.set(up.key, obj.size);
+        seen(up.key, obj);
         return obj;
       },
       async abort() { await meter.reserve('a'); await up.abort(); await meter.addBytes(-parts); parts = 0; },
@@ -130,19 +144,19 @@ export function meteredBucket(raw, meter) {
     async head(key) {
       await meter.reserve('b');
       const h = await raw.head(key);
-      meter.sizes.set(key, h ? h.size : 0);
+      seen(key, h);
       return h;
     },
     async get(key, opts) {
       await meter.reserve('b');
       const o = await raw.get(key, opts);
-      if (o) meter.sizes.set(key, o.size);
+      if (o) seen(key, o);
       return o;
     },
     async list(opts) {
       await meter.reserve('a');
       const l = await raw.list(opts);
-      for (const o of l.objects) meter.sizes.set(o.key, o.size);
+      for (const o of l.objects) seen(o.key, o);
       return l;
     },
     async put(key, value, opts = {}) {
@@ -157,18 +171,18 @@ export function meteredBucket(raw, meter) {
       catch (e) { await meter.addBytes(-Math.max(delta, 0)); throw e; }
       if (!obj) { await meter.addBytes(-Math.max(delta, 0)); return null; } // onlyIf did not match: nothing written
       await meter.addBytes(obj.size - size + Math.min(delta, 0));
-      meter.sizes.set(key, obj.size);
+      seen(key, obj);
       return obj;
     },
     async delete(keys) {
       const list = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
       if (!list.length) return;
-      let freed = 0;
-      for (const k of list) freed += await known(k);
+      const gone = [];
+      for (const k of list) { const size = await known(k); if (size > 0) gone.push({ key: k, version: meter.versions.get(k) || '?', size }); }
       await meter.reserve('a', list.length); // DeleteObject is free at Cloudflare today; counted anyway (safe side)
       await raw.delete(list);
-      for (const k of list) meter.sizes.set(k, 0);
-      await meter.addBytes(-freed);
+      for (const k of list) seen(k, null);
+      await meter.freeOnce(gone); // a concurrent delete of the same object version subtracts it only once
     },
     async createMultipartUpload(key, opts = {}) {
       const old = await known(key);

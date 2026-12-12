@@ -66,8 +66,8 @@ export async function itemThumb(request, env, id, page) {
   const n = Number(page);
   if (!(n >= 1 && n <= files.length)) throw new HttpError(404, 'No such page');
   const small = `thumbs/${id}/${n}.jpg`;
-  if (await env.FILES.head(small)) return serveKey(request, env, small, `${n}.jpg`, { cache: 'max-age=86400' });
-  return serveKey(request, env, itemKey(id, files[n - 1]), files[n - 1], { cache: 'max-age=86400' });
+  if (await env.FILES.head(small)) return serveKey(request, env, small, `${n}.jpg`, { cache: 'private, max-age=86400' });
+  return serveKey(request, env, itemKey(id, files[n - 1]), files[n - 1], { cache: 'private, max-age=86400' });
 }
 
 export async function itemFile(request, env, id, rel) {

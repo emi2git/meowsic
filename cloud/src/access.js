@@ -1,6 +1,8 @@
 // Request access (the only page with an Access Bypass policy) and the admin's Approve / Reject.
 //
-// /request-access            GET: the form (Turnstile widget). No sign-in.
+// /request-access/           GET: the form (Turnstile widget). No sign-in. A STATIC page (web/request-access/, no
+//                            Worker run); the Worker's requestPage below is the page shown again after a form POST.
+// /api/request-access        GET: the Turnstile site key (for the static page when the deploy has no key.json).
 // /api/request-access        POST {email, note?, cf-turnstile-response}: Turnstile checked server-side, 5 per IP per
 //                            hour and 30 in all per day, 4 KB body cap, and the SAME reply whether or not the email
 //                            is known. A new request emails the admin a signed, single-use, 7-day link.
@@ -96,16 +98,19 @@ export async function postRequestAccess(request, env) {
   const reply = (status, message) => (form ? requestPage(env, { message, status }) : json({ ok: status === 200, message }, status));
   // Turnstile first (F2): no D1 write (not even a rate counter) for a request that did not pass it
   if (!(await turnstileOk(env, data['cf-turnstile-response'] || data.turnstile, w.ip, request))) return reply(400, 'The check that you are a person did not pass. Please try again.');
-  if (!(await hit(env, `ra:ip:${w.ip}`, 5, 3600_000))) return reply(429, 'Too many requests. Please try again later.');
-  // the overall daily cap counts only requests that passed Turnstile (else anyone could use it up without solving one)
-  if (!(await hit(env, 'ra:all', 30, 86400_000))) return reply(429, 'Too many requests. Please try again later.');
   const email = String(data.email || '').trim().toLowerCase();
   if (!EMAIL_RE.test(email) || email.length > 254) return reply(400, 'Please enter a valid email address.');
-  const note = defang(String(data.note || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').slice(0, 500));
   const t = Date.now();
+  // an email that is already in (active user) or already waiting (pending request): a no-op, before any counter, so
+  // repeats (a person pressing again, or a flood of known addresses) write nothing and never use up the daily cap
   const user = await env.DB.prepare('SELECT status FROM users WHERE email=?').bind(email).first();
   const open = await env.DB.prepare("SELECT id FROM access_requests WHERE email=? AND status='pending' AND at>?").bind(email, t - TOKEN_DAYS * 86400_000).first();
-  if (user?.status !== 'active' && !open) {
+  if (user?.status === 'active' || open) return reply(200, UNIFORM);
+  if (!(await hit(env, `ra:ip:${w.ip}`, 5, 3600_000))) return reply(429, 'Too many requests. Please try again later.');
+  // the overall daily cap (the D1 write guard) counts only new requests that passed Turnstile; see SETUP "Known risk"
+  if (!(await hit(env, 'ra:all', 30, 86400_000))) return reply(429, 'Too many requests. Please try again later.');
+  const note = defang(String(data.note || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').slice(0, 500));
+  {
     const id = uid('req'), nonce = randomId(12);
     await env.DB.prepare('INSERT INTO access_requests(id, email, note, at, ip, country, ua, nonce) VALUES (?,?,?,?,?,?,?,?)')
       .bind(id, email, note, t, w.ip, w.country, (request.headers.get('user-agent') || '').slice(0, 300), nonce).run();

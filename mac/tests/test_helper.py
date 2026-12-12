@@ -263,10 +263,17 @@ def test_access_headers_sent(helper_env):
         f.close()
 
 
+# helper.py --check with the Keychain stubbed to "no item" (never the real Keychain: on the user's Mac it holds the
+# real helper items, and a test must not read them)
+NO_KEYCHAIN = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import common; "
+               "common.keychain = lambda service, account: None; "
+               "sys.argv = [sys.argv[2], '--check']; runpy.run_path(sys.argv[0], run_name='__main__')")
+
+
 def test_env_tokens_never_for_a_real_url(helper_env):
     env = {**helper_env, 'MEOWSIC_CLOUD_URL': 'https://meowsic.example.com', 'MEOWSIC_HELPER_STUB_ENGINES': ''}
-    r = subprocess.run([str(PY), str(MAC / 'helper.py'), '--check'], env={**env, 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True)
-    # the Keychain has no test item: the env token is not used for a non-local URL
+    r = subprocess.run([str(PY), '-c', NO_KEYCHAIN, str(MAC), str(MAC / 'helper.py')], env={**env, 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True)
+    # no Keychain item (stubbed): the env token is not used for a non-local URL
     assert r.returncode == 2 and 'Keychain item missing' in r.stderr
     r = subprocess.run([str(PY), str(MAC / 'helper.py'), '--check'], env={**env, 'MEOWSIC_CLOUD_URL': 'http://meowsic.example.com'},
                        capture_output=True, text=True)

@@ -36,8 +36,8 @@ def test_loopback_agents_do_not_block(tmp_path):
 
 
 def test_this_macs_own_address_does_not_block(tmp_path):
-    d = _data(tmp_path, [(5, '192.168.1.50', 'GET', '/api/items'), (5, '192.168.1.50', 'POST', '/api/items/m-1/check')])
-    assert dq.check(d, own=['192.168.1.50'], now=NOW) == []
+    d = _data(tmp_path, [(5, '192.0.2.50', 'GET', '/api/items'), (5, '192.0.2.50', 'POST', '/api/items/m-1/check')])
+    assert dq.check(d, own=['192.0.2.50'], now=NOW) == []
     assert dq.check(d, now=NOW)  # without --self it is a device like any other
 
 
@@ -45,19 +45,19 @@ def test_user_device_request_in_5_minutes_blocks(tmp_path):
     d = _data(tmp_path, [(200, '100.119.142.72', 'GET', '/api/items/m-1/pages/1')])
     why = dq.check(d, now=NOW)
     assert len(why) == 1 and '5 quiet minutes' in why[0]
-    assert dq.check(_data(tmp_path / 'b', [(400, '192.168.1.11', 'GET', '/api/items')]), now=NOW) == []
+    assert dq.check(_data(tmp_path / 'b', [(400, '192.0.2.11', 'GET', '/api/items')]), now=NOW) == []
 
 
 def test_background_polls_are_not_activity(tmp_path):
-    d = _data(tmp_path, [(10, '192.168.1.11', 'GET', '/api/health'), (10, '192.168.1.11', 'GET', '/api/jobs'), (10, '192.168.1.11', 'GET', '/sw.js')])
+    d = _data(tmp_path, [(10, '192.0.2.11', 'GET', '/api/health'), (10, '192.0.2.11', 'GET', '/api/jobs'), (10, '192.0.2.11', 'GET', '/sw.js')])
     assert dq.check(d, now=NOW) == []
 
 
 def test_user_device_write_in_2_minutes_blocks(tmp_path):
-    d = _data(tmp_path, [(60, '192.168.1.11', 'POST', '/api/items/m-1/editsession')])  # a heartbeat: a write, not "activity"
+    d = _data(tmp_path, [(60, '192.0.2.11', 'POST', '/api/items/m-1/editsession')])  # a heartbeat: a write, not "activity"
     why = dq.check(d, now=NOW)
     assert len(why) == 1 and '2 minutes' in why[0]
-    assert dq.check(_data(tmp_path / 'b', [(150, '192.168.1.11', 'POST', '/api/items/m-1/editsession')]), now=NOW) == []
+    assert dq.check(_data(tmp_path / 'b', [(150, '192.0.2.11', 'POST', '/api/items/m-1/editsession')]), now=NOW) == []
 
 
 def test_edit_session_blocks_whoever_holds_it(tmp_path):
@@ -77,7 +77,7 @@ IFCONFIG = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
 	inet 100.95.140.90 netmask 0xffffffff
 en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
 	inet6 fe80::1c4e:23e7:1380:c66a%en0 prefixlen 64 secured scopeid 0xe
-	inet 192.168.1.50 netmask 0xffffff00 broadcast 192.168.1.255
+	inet 192.0.2.50 netmask 0xffffff00 broadcast 192.0.2.255
 utun6: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
 	inet 100.74.199.55 --> 100.74.199.55 netmask 0xffffffff
 	inet6 fd7a:115c:a1e0::ca37:c738 prefixlen 48
@@ -87,7 +87,7 @@ MEOWSIC_TS = '100.95.140.90\nfd7a:115c:a1e0::3037:8c5b\n'
 
 def test_only_the_meowsic_tailnet_ip_is_this_mac():
     own = dq.self_addresses(IFCONFIG, MEOWSIC_TS)
-    assert {'192.168.1.50', '100.95.140.90', 'fd7a:115c:a1e0::3037:8c5b'} <= own
+    assert {'192.0.2.50', '100.95.140.90', 'fd7a:115c:a1e0::3037:8c5b'} <= own
     assert '100.74.199.55' not in own and 'fd7a:115c:a1e0::ca37:c738' not in own  # Tailscale.app's other node
     assert dq.self_addresses(IFCONFIG, '') & {'100.74.199.55', '100.95.140.90'} == set()  # no Meowsic node: no tailnet IP
 
@@ -99,15 +99,15 @@ def test_other_tailnet_node_on_this_mac_counts_as_a_device(tmp_path):
 
 
 def test_allowlist(tmp_path, monkeypatch):
-    own = dq.self_addresses('', '', allow=['100.74.199.55, 10.0.0.9', ' ', 'junk'])
-    assert own == {'100.74.199.55', '10.0.0.9'}
-    d = _data(tmp_path, [(5, '10.0.0.9', 'GET', '/api/items')])
+    own = dq.self_addresses('', '', allow=['100.74.199.55, 198.51.100.9', ' ', 'junk'])
+    assert own == {'100.74.199.55', '198.51.100.9'}
+    d = _data(tmp_path, [(5, '198.51.100.9', 'GET', '/api/items')])
     monkeypatch.setattr(dq, '_run', lambda cmd: '')
-    monkeypatch.setenv('MEOWSIC_SELF_IPS', '10.0.0.9')
+    monkeypatch.setenv('MEOWSIC_SELF_IPS', '198.51.100.9')
     assert dq.main([str(d)]) == 0
     monkeypatch.delenv('MEOWSIC_SELF_IPS')
     assert dq.main([str(d)]) == 1
-    assert dq.main([str(d), '--self', '10.0.0.9']) == 0
+    assert dq.main([str(d), '--self', '198.51.100.9']) == 0
 
 
 def test_mode_ro_failure_falls_back_to_query_only(tmp_path, monkeypatch):
@@ -149,7 +149,7 @@ def test_errors_fail_closed_one_line(tmp_path, monkeypatch, capsys):
 
 def test_dry_run_only_reports(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(dq, '_run', lambda cmd: '')
-    d = _data(tmp_path, [(5, '192.168.1.11', 'GET', '/api/items')], session_age_s=10)
+    d = _data(tmp_path, [(5, '192.0.2.11', 'GET', '/api/items')], session_age_s=10)
     assert dq.main([str(d), '--dry-run']) == 0
     out = capsys.readouterr().out
     assert out.startswith('not quiet: ') and 'edit session' in out and '5 quiet minutes' in out

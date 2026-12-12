@@ -51,7 +51,7 @@ export async function getMusicXml(request, env, id) {
   if (!name) throw new HttpError(404, 'No MusicXML');
   const obj = await env.FILES.get(itemKey(id, name), { onlyIf: request.headers });
   if (!obj) throw new HttpError(404, 'No MusicXML');
-  const headers = { 'Content-Type': XML_TYPE, ETag: obj.httpEtag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
+  const headers = { 'Content-Type': XML_TYPE, ETag: obj.httpEtag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" };
   if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers });
   return new Response(obj.body, { headers });
 }

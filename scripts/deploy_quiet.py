@@ -13,7 +13,7 @@ User devices = every client except this Mac. This Mac (self_addresses) = loopbac
 scripts, curl, the deploy's own health checks), its non-tailnet interface addresses (ifconfig: the LAN IP), the
 tailnet IPs of the node the Meowsic server listens on (`tailscale --socket=<Tailscale-Meowsic> ip`, meowsic-mac)
 and the allowlist (--self, env MEOWSIC_SELF_IPS: comma / space separated). Other tailnet addresses on the Mac's
-interfaces (e.g. Tailscale.app's own node, emis-macbook-air) are NOT this Mac: a browser on it reaches the app over
+interfaces (e.g. Tailscale.app's own node) are NOT this Mac: a browser on it reaches the app over
 the tailnet like any device. Requests over Tailscale (tailscale serve → localhost) carry the device's own 100.x
 address (proxy headers), so they count.
 Source, first that works:

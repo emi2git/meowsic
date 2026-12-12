@@ -4,7 +4,9 @@
 //   never in this repo, not even hashed: a git-ignored list, see below), 32-hex account ids, UUID database ids (other
 //   than all zeros), 64-hex strings (token hashes, keys), PEM private keys, Cloudflare API-token-looking strings, real
 //   Turnstile keys (only Cloudflare's documented 1x/2x/3x test keys are fine), home-folder paths (/Users/<name>/),
-//   real Cloudflare Access team names (<team>.cloudflareaccess.com and "team name, e.g. `…`").
+//   real Cloudflare Access team names (<team>.cloudflareaccess.com and "team name, e.g. `…`"), LAN addresses (RFC 1918:
+//   10.x, 172.16-31.x, 192.168.x) and Tailscale names (*.ts.net). It also WARNS (no failure) when a commit that is not
+//   pushed yet has an author / committer address other than a noreply one.
 // Private words: cloud/scripts/scan-public.private (git-ignored, one word per line; copy scan-public.private.example)
 // and/or $SCAN_PUBLIC_PRIVATE (comma-separated). Without either the scan warns loudly and fails under CI / --strict.
 // Known, reviewed exceptions: cloud/scripts/scan-public.allow (`<path>\t<regex the line must match>`).
@@ -33,6 +35,11 @@ const RULES = [
   // `team` / `evil` / `meowsic-dev` may appear
   ['Access team', 'cloudflareaccess\\.com', /[A-Za-z0-9<>_-]+\.cloudflareaccess\.com/g, (m) => !/^(<team>|<your-team>|REPLACE_TEAM|team|evil|meowsic-dev)\.cloudflareaccess\.com$/.test(m)],
   ['team name example', 'team name', /team name[^`\n]{0,30}`[^`]+`/gi, (m) => !/`(<[^>]+>|REPLACE_[A-Z_]+)`$/.test(m)],
+  // a LAN address (RFC 1918) maps the home network: use 192.0.2.x / 198.51.100.x / 203.0.113.x (documentation) in tests
+  ['private IP (RFC 1918)', '(^|[^0-9.])(10\\.[0-9]{1,3}|172\\.(1[6-9]|2[0-9]|3[01])|192\\.168)\\.[0-9]{1,3}\\.[0-9]{1,3}([^0-9.]|$)',
+    /(?<![\d.])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}(?![\d.])/g, (m) => !/\.0$/.test(m)], // x.x.x.0: a network (10.0.0.0/8), not a host
+  // a Tailscale MagicDNS name (<host>.<tailnet>.ts.net) names the machine and the tailnet: placeholders only
+  ['tailnet host', '\\.ts\\.net', /[A-Za-z0-9<>_.-]+\.ts\.net\b/g, (m) => !/^(<[^>]+>\.)*<[^>]+>\.ts\.net$/.test(m)],
 ];
 
 const allow = readFileSync(join(HERE, 'scan-public.allow'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#'))
@@ -83,6 +90,14 @@ for (const [name, ere, re, bad] of RULES) {
     if (!found.length || allow.some((a) => a.path.test(path) && a.re.test(text))) continue;
     hits.push(`${path}:${no}: ${name}: ${found.slice(0, 3).join(', ').slice(0, 120)}`);
   }
+}
+// commits not pushed yet: their author / committer address goes public with the push. A warning only (history is
+// the user's call); use the GitHub noreply address (git config user.email <id>+<name>@users.noreply.github.com).
+if (!ref) {
+  let log = '';
+  try { log = execFileSync('git', ['log', '--format=%h%x09%ae%x09%ce', 'HEAD', '--not', '--remotes'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch {}
+  const bad = log.split('\n').filter(Boolean).map((l) => l.split('\t')).filter(([, a, c]) => !EMAIL_OK(a) || !EMAIL_OK(c));
+  for (const [h, a, c] of bad.slice(0, 20)) console.error(`scan-public: WARNING: unpushed commit ${h}: author ${EMAIL_OK(a) ? 'ok' : a}, committer ${EMAIL_OK(c) ? 'ok' : c} (not a noreply address; it becomes public on push)`);
 }
 if (hits.length) {
   console.log(`scan-public: ${hits.length} hit(s) in tracked files (the repo is public):`);

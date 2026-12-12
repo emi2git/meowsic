@@ -40,3 +40,6 @@ scripts/__pycache__/
 
 # scan-public.mjs private word list (names): never committed
 cloud/scripts/scan-public.private
+
+# Cloudflare: the deploy-time Turnstile site key for the static request page (cloud/SETUP.md step 7)
+web/request-access/key.json

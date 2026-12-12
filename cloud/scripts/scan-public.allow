@@ -8,3 +8,13 @@ models.json	"revision": "sha256 [0-9a-f]{64}"
 web/vendor/pyodide/*	.
 # a refused-link test case (userinfo in a URL), not an address
 mac/tests/test_helper.py	https://user:pw@youtube\.com/x
+# Home LAN / tailnet / ssh names in the user's working instructions (also on v2): shared with v2; user decision pending
+CLAUDE.md	^- \*\*Live\*\*: `server/start\.sh`\. It serves HTTPS on port 5180
+CLAUDE.md	^- https://meowsic-mac\.[a-z0-9]+\.ts\.net — tailnet only
+CLAUDE.md	^  - refuses while the app is in use, when web/ or server/ would change
+TASKS.md	^- Approve voices: https://
+TASKS.md	^\| F1 \| Move production to the MacBook Pro server
+TASKS.md	^- Remote access via Tailscale: https://
+docs/agent-handbook.md	^- \*\*Live\*\*: https://localhost:5180 \(LAN https://
+docs/architecture.md	The second MacBook \(`[a-z_]+`\) is not used\.
+docs/server-plan.md	^Production moves to the MacBook Pro \(ssh alias

@@ -3,7 +3,7 @@
 // Saved copies are kept tidy: one copy per URL path (the newest ?v=), an index in IndexedDB with the
 // size and last use of each, a size cap (least recently used go first), and a clean-up the app asks
 // for after each sync with the Mac (items the Mac no longer has). The app shell is never touched.
-const SHELL = 'meowsic-shell-v71', DATA = 'meowsic-data-v1';
+const SHELL = 'meowsic-shell-v72', DATA = 'meowsic-data-v1';
 // the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
 // then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
 const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';
@@ -20,6 +20,11 @@ const NAV_TIMEOUT = 4000; // a page load waits this long for the Mac before the 
 
 // no network and nothing saved: say so (the app tells this apart from a real server error)
 const away = () => new Response(JSON.stringify({ offline: true }), { status: 503, headers: { 'Content-Type': 'application/json', 'X-Meowsic-Offline': '1' } });
+
+// a redirect on /api = the sign-in has run out: say so (the app's own 401 shape), never the saved copy
+const signedOut = () => new Response(JSON.stringify({ detail: 'Please sign in again.', auth: 'signed-out' }), { status: 401, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+// never saved, never served from the cache: who is signed in, and every /api/admin answer (all users' emails, IPs)
+const NEVER_SAVED = /^\/api\/(me|admin)(\/|$)/;
 
 // ---------- the index: { url, path, base, item, kind, size, at } per saved copy ----------
 let dbp;
@@ -141,19 +146,40 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   // "is the Mac there?" must never be answered from the cache
   if (url.pathname === '/api/health') return;
+  // who-am-I and the admin's data (every user's email and IP) are never saved and never served from a saved copy
+  if (NEVER_SAVED.test(url.pathname)) return;
   // API + item files: network first (fresh when the Mac is there), cache when it isn't.
   // Pages by number (/pages/n?v=…): an older saved copy of the same page beats no page.
+  // Redirects are not followed here (redirect: 'manual'): a redirect on /api is the sign-in (an expired Access
+  // session sends one to the login host), and so are 401 / 403. Those wipe the saved copies and are never answered
+  // from them; the saved copy is only for a real network failure (offline, or a fetch that failed without a redirect).
   if (url.pathname.startsWith('/api/')) {
     const page = /^\/api\/items\/[^/]+\/pages\/\d+$/.test(url.pathname), key = keyOf(e.request.url);
-    e.respondWith(fetch(e.request).then((r) => { if (r.ok && r.status === 200) e.waitUntil(save(e.request.url, r.clone()).catch(() => {})); return r; })
-      .catch(async () => {
+    e.respondWith((async () => {
+      let r;
+      try { r = await fetch(new Request(e.request, { redirect: 'manual' })); }
+      catch (err) {
+        if (self.navigator?.onLine !== false && err?.name !== 'TypeError') throw err; // not a network failure
         const c = await caches.open(DATA);
-        let hit = key, r = await c.match(key);
-        if (!r && page) { const k = (await c.keys(key, { ignoreSearch: true }))[0]; if (k) { hit = k.url; r = await c.match(k); } }
-        if (!r) return away();
+        let hit = key, saved = await c.match(key);
+        if (!saved && page) { const k = (await c.keys(key, { ignoreSearch: true }))[0]; if (k) { hit = k.url; saved = await c.match(k); } }
+        if (!saved) return away();
         e.waitUntil(touch(hit));
-        return r;
-      }));
+        return saved;
+      }
+      if (r.type === 'opaqueredirect') {
+        // a same-origin redirect (e.g. a trailing slash on the Mac) is followed as before; one that leaves the
+        // origin (the Access login) or fails = signed out
+        let f = null;
+        try { f = await fetch(e.request); } catch {}
+        if (f && !f.redirected) r = f;
+        else if (f && new URL(f.url).origin === location.origin && f.status !== 401 && f.status !== 403) return f;
+        else { e.waitUntil(clearAll().catch(() => {})); return signedOut(); }
+      }
+      if (r.status === 401 || r.status === 403) { e.waitUntil(clearAll().catch(() => {})); return r; }
+      if (r.ok && r.status === 200) e.waitUntil(save(e.request.url, r.clone()).catch(() => {}));
+      return r;
+    })());
     return;
   }
   // Pyodide: cache first (big, never changes under one name)

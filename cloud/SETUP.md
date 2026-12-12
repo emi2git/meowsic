@@ -133,7 +133,7 @@ Zero Trust → **Access → Applications → Add an application → Self-hosted*
 | Name | Domain / path | Policy |
 |---|---|---|
 | Meowsic | `meowsic.<account-subdomain>.workers.dev` (no path) | Name "Family", Action **Allow**, Include → **Emails**: `<your Gmail>` (+ each family member) |
-| Meowsic request page | `meowsic.<account-subdomain>.workers.dev` / `request-access` | Action **Bypass**, Include → Everyone |
+| Meowsic request page | `meowsic.<account-subdomain>.workers.dev` / `request-access` | Action **Bypass**, Include → Everyone (covers `/request-access/` and its files: a static page, no Worker run) |
 | Meowsic request API | `meowsic.<account-subdomain>.workers.dev` / `api/request-access` | Action **Bypass**, Include → Everyone |
 | Meowsic Mac helper | `meowsic.<account-subdomain>.workers.dev` / `api/mac` | Action **Service Auth**, Include → Service Token `meowsic-mac` (step 6) |
 
@@ -163,7 +163,13 @@ Preview URLs are off (`preview_urls = false`); if you ever turn them on, Access 
 
 ## 7. Turnstile (the "are you a person" check on Request access)
 Dashboard → **Turnstile → Add widget**: name "Meowsic", hostname `meowsic.<account-subdomain>.workers.dev`, mode **Managed** → Create.
-- Site key → `wrangler.toml`: `TURNSTILE_SITE_KEY = "<site key>"`
+- Site key → `wrangler.toml`: `TURNSTILE_SITE_KEY = "<site key>"`, **and** into the static request page's key file
+  (git-ignored; the page is served without the Worker, so it can't read `wrangler.toml`):
+  ```sh
+  printf '{"siteKey":"%s"}\n' '<site key>' > ../web/request-access/key.json
+  ```
+  Without the file the page still works, but asks the Worker for the key (`GET /api/request-access`): one Worker
+  request per page view (see "Known risk: request flooding").
 - Secret key → `npx wrangler secret put TURNSTILE_SECRET` (paste it)
 
 ## 8. Alerts: on /admin (no email)
@@ -195,6 +201,31 @@ TURNSTILE_SECRET, APPROVAL_SECRET, MAC_HELPER_TOKEN_SHA256, MAC_BACKUP_TOKEN_SHA
   to your Gmail, so a spike in requests, D1 rows written or storage is seen before the free limits stop the app. The R2
   and billing notifications are in "Never pay" (above): do those too.
 - HTTPS: workers.dev is HTTPS only (TLS settings are per zone; nothing to set without a domain).
+
+## Known risk: request flooding
+The open paths (Access **Bypass**) can be called by anyone, and on the Free plan every Worker run counts against the
+account-wide **100 000 Worker requests a day** (Meowsic and Emi Xiao Yang together). Past it, the Worker answers
+errors until 00:00 UTC: the app is down for the family for the rest of the day. Nothing is charged (Free plan), and
+no data is at risk, but it is a cheap denial of service.
+- **Mitigated:** the request page is static (`web/request-access/`, `wrangler.toml` `run_worker_first` leaves it out):
+  page views, its script, its key file and a missing file below `/request-access/` are answered by Workers Static
+  Assets (free and unlimited) without running the Worker; its security headers come from `web/_headers`. Only
+  `POST /api/request-access` (the form) runs the Worker, plus `GET /api/request-access` when the key file is missing
+  (step 7). Requests to any other path without an Access sign-in are stopped by Access before the Worker.
+- **Residual risk:** a script can still POST to `/api/request-access` (or GET it) in a loop. Each call is one Worker
+  request, refused cheaply (Turnstile fails → no D1 write), but it still counts toward the 100 k. workers.dev has no
+  WAF, so there is nothing in front of the Worker to stop it.
+- **Request-access cap trade-off:** after Turnstile, at most 5 new requests per IP per hour and 30 in all per day are
+  stored (the D1 write guard). Someone who solves Turnstile 30 times a day (e.g. a paid solver) can use up the 30 and
+  block real new requests for that day. A request from an email that is already a user or already waiting is a no-op
+  before any counter (no write, same reply), so a repeat never uses up the cap. If it happens: add the person by hand
+  in `/admin/users` (and the Access policy).
+- **The fix (needs a domain):** move Meowsic to a custom domain on a Cloudflare zone (any cheap domain; the Free zone
+  plan is enough), turn on Access for it, and add the free **WAF rate-limiting rule** (Security → WAF → Rate limiting
+  rules: path starts with `/api/request-access` or `/request-access`, e.g. 10 requests / 10 s per IP → Block). Then
+  turn off `workers_dev`. That stops a flood before the Worker runs.
+- **Watch for it:** the **Workers usage** notification (step 11, Notifications) is set, so a spike reaches your Gmail
+  before the limit is hit.
 
 ## 12. Test before data goes in
 ```sh

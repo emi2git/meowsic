@@ -4,11 +4,13 @@ Ultimate Guitar (English) and hopamchuan.com (Vietnamese). Songs come back as Ch
 Only a plain desktop User-Agent is sent; nothing personal.
 """
 import html as htmllib
+import ipaddress
 import json
 import re
+import socket
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -19,11 +21,44 @@ UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 ALLOWED_HOSTS = ['hopamchuan.com', 'tabs.ultimate-guitar.com']
 
 
+# Hosts a request may reach, the first one or any redirect hop: the chart sites + UG's search page.
+FETCH_HOSTS = frozenset(ALLOWED_HOSTS + ['www.ultimate-guitar.com'])
+MAX_REDIRECTS = 3
+
+
+def public_host(host):
+    """True when every address the host resolves to is a public one (no private, loopback, link-local, …)."""
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    addrs = {ipaddress.ip_address(i[4][0].split('%')[0]) for i in infos}
+    return bool(addrs) and all(a.is_global and not a.is_multicast for a in addrs)
+
+
+def check_hop(url):
+    """A URL we may fetch: https, a known chord host, resolving to public addresses only (no SSRF via redirects)."""
+    u = urlparse(url)
+    host = (u.hostname or '').lower()
+    if u.scheme != 'https' or host not in FETCH_HOSTS or (u.port not in (None, 443)) or u.username or u.password:
+        raise RuntimeError(f'Refused link: {host or url[:60]}')
+    if not public_host(host):
+        raise RuntimeError(f'Refused link: {host} does not resolve to a public address')
+
+
 def get(url):
-    r = httpx.get(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9,vi;q=0.8'}, timeout=20, follow_redirects=True)
-    if r.status_code != 200:
-        raise RuntimeError(f'{urlparse(url).netloc} responded {r.status_code}')
-    return r.text
+    """GET with redirects followed by hand (at most MAX_REDIRECTS), every hop checked by check_hop."""
+    headers = {'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9,vi;q=0.8'}
+    for _ in range(MAX_REDIRECTS + 1):
+        check_hop(url)
+        r = httpx.get(url, headers=headers, timeout=20, follow_redirects=False)
+        if r.is_redirect:
+            url = urljoin(url, r.headers.get('location', ''))
+            continue
+        if r.status_code != 200:
+            raise RuntimeError(f'{urlparse(url).netloc} responded {r.status_code}')
+        return r.text
+    raise RuntimeError(f'Too many redirects ({urlparse(url).netloc})')
 
 
 def decode(s): return htmllib.unescape(str(s)).replace('\xa0', ' ')
