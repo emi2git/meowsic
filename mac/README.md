@@ -8,14 +8,14 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
 |---|---|
 | `helper.py` | Job helper. Polls `POST /api/mac/jobs/claim` (outbound only, never listens), checks the job, downloads its inputs, runs it, heartbeats, uploads results, reports done / failed. launchd: `launchd/com.emi.meowsic-mac-helper.plist` (template). |
 | `run_job.py` | Runs one job with the **existing** runners (`runners.dispatch`: transcribe, omr, version; `voice.sing_runner`) in a throwaway library `<temp>/lib` (`MEOWSIC_DATA` points there). Started by the helper in its own process. |
-| `export_to_cloud.py` | Migration exporter: a COPY of a data folder → D1 SQL / JSON + an R2 upload manifest; `upload` prints (default) or runs the `wrangler r2 object put` commands. |
-| `backup_cloud.py` | Nightly backup: D1 tables + changed R2 objects → a Synology folder; `verify`; `restore` into a fresh SQLite or a LOCAL D1. launchd: `launchd/com.emi.meowsic-cloud-backup.plist` (template). |
+| `export_to_cloud.py` | Migration exporter: a COPY of a data folder → D1 SQL / JSON + an R2 upload manifest; `upload` prints (default) or runs the `wrangler r2 object put` commands. First it prints its plan (objects, bytes, Class A ops, stored total vs the 7 GB cap, the month's Class A vs 400 k) and refuses past a cap (exit 2); `--meter-d1 DB` reads the D1 meter and adds the uploads to it (required with `--remote`). |
+| `backup_cloud.py` | Nightly backup: D1 tables + changed R2 objects (by size + etag) → a Synology folder; `verify`; `restore` into a fresh SQLite or a LOCAL D1. Each download = 1 Class B read: it lists first, reads the Worker's meter (`/api/mac/backup/meter`), prints its plan and refuses (exit 2) when the month's reads would pass 90 % of the 4 M cap; `--max-reads N` (default 50,000) per run, the rest the next night. launchd: `launchd/com.emi.meowsic-cloud-backup.plist` (template). |
 | `cloud_schema.py` | The adapter: which tables / columns go to D1, the R2 key scheme (`items/<item id>/<file name>`), the D1-safe SQL writer. |
 | `common.py` | Keychain, HTTPS client for the contract, logs, lock, notifications, the live-library guard. |
 | `tests/` | pytest with a fake Worker (`fake_cloud.py`, local HTTP on a free port) and stub engines (`stub_engines/`). |
 
 ## Tests
-- `mac/test` (≈ 1 min; 57 tests). The real thing against `wrangler dev`: `cd cloud && npm run e2e:full`. `mac/test -k backup` for some. Temp folders only, removed afterwards.
+- `mac/test` (≈ 1 min; 60 tests). The real thing against `wrangler dev`: `cd cloud && npm run e2e:full`. `mac/test -k backup` for some. Temp folders only, removed afterwards.
 - The real runners.py code runs with stub engines (fake `driver.py`, `omr.py`, `sing.py`; nothing downloaded); the
   `version` job runs real music21. The exporter is tested on a library made by the real server (`scripts/meowsic_dev`,
   temp data, synthetic songs). Local D1 restore and local R2 upload use wrangler 4 from the npx cache (or `$WRANGLER`):
@@ -61,7 +61,8 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
   (ids, group id, folder = id) and copies the files to `items/<id>/<id>.musicxml` …. `failed {error}`: one line ≤ 500 chars.
 - Backup (scope `backup`): `GET /api/mac/backup/tables` → `{tables: [{name, sql, rows}], indexes?: [sql]}`;
   `GET …/table/<name>?after=&limit=500` → `{rows: [{_rowid, …}], next: <last rowid>|null}` (rows in rowid order);
-  `GET …/r2?cursor=` → `{objects: [{key, size, etag, uploaded}], cursor, truncated}`; `GET …/r2/<key>` → bytes.
+  `GET …/r2?cursor=` → `{objects: [{key, size, etag, uploaded}], cursor, truncated}`; `GET …/r2/<key>` → bytes;
+  `GET …/meter` → `{month, resetAt, bytes, classA, classB, caps}` (the R2 meter).
   The backup checks the row count per table against `rows` and each object's md5 against a 32-hex `etag`.
 
 ## Migration (cutover) in short

@@ -13,7 +13,7 @@
 // Fresh helper / backup tokens per run (only their SHA-256 goes to the Worker, in the --env-file = .dev.vars).
 // Everything is stopped and deleted at the end. Never the live library, port 5180, or anything remote.
 //   cd cloud && npm run e2e:full          (KEEP=1 keeps the temp folder, SHOTS=<dir> keeps screenshots)
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -35,9 +35,8 @@ const HELPER_TOKEN = randomBytes(32).toString('hex'), BACKUP_TOKEN = randomBytes
 let devServer = null, worker = null, browser = null;
 
 const py = (args, env = {}, opts = {}) => {
-  try {
-    return { code: 0, out: execFileSync(PY, args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...macEnv, ...env }, maxBuffer: 64 << 20, timeout: 600_000, ...opts }) };
-  } catch (e) { return { code: e.status ?? 1, out: String(e.stdout || ''), err: String(e.stderr || '') }; }
+  const r = spawnSync(PY, args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...macEnv, ...env }, maxBuffer: 64 << 20, timeout: 600_000, ...opts });
+  return { code: r.status ?? 1, out: String(r.stdout || ''), err: String(r.stderr || '') };
 };
 // mac/ tools: their own state / log / temp folders here, test tokens (accepted for localhost only), no notifications
 const macEnv = {
@@ -88,11 +87,14 @@ function exportAndLoad() {
   for (const f of rep.sqlFiles || []) wrangler(['d1', 'execute', 'DB', '--local', '--env', 'dev', '--persist-to', state, '--file', P('export', f), '--yes']);
   wrangler(['d1', 'execute', 'DB', '--local', '--env', 'dev', '--persist-to', state, '--command', "UPDATE cloud_meta SET value=value+1 WHERE key='gen'"]);
   const up = py([join(MAC, 'export_to_cloud.py'), 'upload', '--out', P('export'), '--bucket', 'meowsic-dev-files', '--apply', '--local',
-    '--config', join(REPO, 'cloud', 'wrangler.toml'), '--env', 'dev', '--persist-to', state], { WRANGLER: join(REPO, 'cloud', 'node_modules', '.bin', 'wrangler') });
+    '--config', join(REPO, 'cloud', 'wrangler.toml'), '--env', 'dev', '--persist-to', state, '--meter-d1', 'DB'], { WRANGLER: join(REPO, 'cloud', 'node_modules', '.bin', 'wrangler') });
   const upr = up.code === 0 ? JSON.parse(up.out) : { err: (up.err || up.out).slice(-600) };
   check(up.code === 0 && upr.uploaded === rep.files.count && rep.files.count >= 4, `R2 upload (--apply --local): ${JSON.stringify(upr)}`);
   const n = d1(state, 'SELECT (SELECT COUNT(*) FROM item) AS items, (SELECT COUNT(*) FROM item_file) AS files')[0];
   check(n.items === rep.tables.item.rows && n.files === rep.files.count, `local D1 holds the export (${JSON.stringify(n)})`);
+  // never pay: the exporter printed its plan and added its uploads to the R2 meter (the Worker did not see them)
+  const mt = d1(state, "SELECT (SELECT bytes FROM r2_stored WHERE id=1) AS bytes, (SELECT SUM(class_a) FROM r2_usage) AS a")[0];
+  check(/R2 upload plan: .* objects/.test(up.err || '') && mt.bytes === rep.files.bytes && mt.a === rep.files.count, `the exporter's plan + meter (${JSON.stringify(mt)}, ${rep.files.bytes} bytes)`);
   return rep;
 }
 
@@ -231,11 +233,15 @@ async function main() {
     { WRANGLER: join(REPO, 'cloud', 'node_modules', '.bin', 'wrangler') });
   const rr = r.code === 0 ? JSON.parse(r.out) : { err: (r.err || r.out).slice(-600) };
   check(r.code === 0 && rr.ok, `restore into a fresh local D1: ${rr.ok ? Object.keys(rr.rows).length + ' tables' : JSON.stringify(rr).slice(0, 400)}`);
-  // the Worker's D1 now vs the restored one (the backup's own requests write nothing; the browser is closed)
-  const cmp = py([join(REPO, 'cloud', 'e2e', 'd1compare.py'), state, restoreState]);
+  // the Worker's D1 now vs the restored one (the browser is closed; the backup's own requests write only the R2 meter:
+  // its downloads are Class B reads, counted after the D1 dump, so r2_usage is compared on its own below)
+  const cmp = py([join(REPO, 'cloud', 'e2e', 'd1compare.py'), state, restoreState, '--skip', 'r2_usage']);
   const cr = cmp.code === 0 ? JSON.parse(cmp.out) : { err: (cmp.err || cmp.out).slice(-400) };
   const rows = cr.tables ? Object.values(cr.tables).reduce((n, t) => n + (t.a?.[0] || 0), 0) : 0;
   check(cmp.code === 0 && cr.ok, `restored D1 = the Worker's D1: ${cr.tables ? Object.keys(cr.tables).length : 0} tables, ${rows} rows, digests ${cr.ok ? 'equal' : 'DIFFER: ' + JSON.stringify(cr.mismatch || cr.err)}`);
+  const live = d1(state, 'SELECT month, class_a, class_b FROM r2_usage'), back = d1(restoreState, 'SELECT month, class_a, class_b FROM r2_usage');
+  check(live.length === back.length && back.every((b) => { const l = live.find((x) => x.month === b.month); return l && l.class_a === b.class_a && l.class_b - b.class_b === br.r2.downloaded; }),
+    `the R2 meter: the backup's ${br.r2.downloaded} downloads are its only change (${JSON.stringify(live)} vs ${JSON.stringify(back)})`);
 }
 
 try {

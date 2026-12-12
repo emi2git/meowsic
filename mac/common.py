@@ -34,6 +34,11 @@ KC_BACKUP_TOKEN = ('meowsic-mac-backup', 'token')
 KC_ACCESS_ID = ('meowsic-cf-access', 'client-id')
 KC_ACCESS_SECRET = ('meowsic-cf-access', 'client-secret')
 
+# Cloudflare must never charge: Meowsic's share of the R2 free tier (same numbers as cloud/src/meter.js CAPS; a test
+# keeps them equal). Account-wide with Emi Xiao Yang: 9 GB / 500 k / 5 M (free tier 10 GB / 1 M / 10 M).
+GB = 1000 ** 3
+R2_CAPS = {'bytes': 7 * GB, 'classA': 400_000, 'classB': 4_000_000}
+
 
 class Fatal(Exception):
     """A setup problem: say it once and stop (no retry loop)."""

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --env dev --local",
-    "test": "node scripts/scan-public.mjs && vitest run",
+    "test": "node scripts/scan-public.mjs && node scripts/check-r2.mjs && vitest run",
     "scan": "node scripts/scan-public.mjs",
     "e2e": "node e2e/run.mjs",
     "e2e:full": "node e2e/full.mjs"

@@ -77,6 +77,10 @@ Views (`web/js/views/`):
   tags, token hashes or keys in tracked files: the owner email is a wrangler secret, local values stay in `.dev.vars`
   (made by the test runners). `node cloud/scripts/scan-public.mjs` checks the tracked tree (part of `npm test`); run it
   before every push. Reviewed exceptions: `cloud/scripts/scan-public.allow`.
+- **Never pay**: the account stays on the Free plan; R2 is the only usage-billed part. Meowsic's caps 7 GB / 400 k Class A
+  / 4 M Class B per month (Emi Xiao Yang 2 GB / 100 k / 1 M, same account). Every R2 call goes through `cloud/src/meter.js`
+  (counted in D1 first, refused past the caps: 507 / 503); the exporter and backup print a plan and refuse past caps.
+  Never add an R2 call around the meter, a public bucket, r2.dev / presigned URLs or Infrequent Access (`check-r2.mjs`).
 - Never deploy, create Cloudflare resources or upload library content without the user; only `wrangler dev --local`.
 
 ## Remote access (Tailscale)

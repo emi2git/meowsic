@@ -17,6 +17,7 @@ import { notInCloud } from './maconly.js';
 import { page, esc } from './html.js';
 import { prune as pruneRate, hit, add } from './rate.js';
 import { d1Write } from './quota.js';
+import { withMeter, usage as r2Usage, blocked as r2Blocked, reconcile } from './meter.js';
 
 const ID = '([^/]+)';
 const r = (method, path, fn) => [method, new RegExp(`^${path}$`), fn];
@@ -24,7 +25,8 @@ const d = decodeURIComponent;
 
 // [method, path, (ctx) => Response]; ctx = {request, env, ctx, m (match), user}
 const API = [
-  r('GET', '/api/health', ({ env, user }) => json({ ok: true, cloud: true, data: 'cloud', sha: env.BUILD_SHA || '', serverSha: env.BUILD_SHA || '', shell: '', user: { email: user.email, admin: user.admin } })),
+  r('GET', '/api/health', async ({ env, user }) => json({ ok: true, cloud: true, data: 'cloud', sha: env.BUILD_SHA || '', serverSha: env.BUILD_SHA || '', shell: '', user: { email: user.email, admin: user.admin },
+    notice: r2Blocked(await r2Usage(env)) })), // the app shows `notice` (a used-up R2 budget) at start
   r('GET', '/api/backup', ({ env }) => lib.getBackup(env)),
   r('GET', '/api/items', ({ request, env }) => lib.listItems(request, env)),
   r('POST', '/api/items', ({ request, env }) => lib.createItem(request, env)),
@@ -93,6 +95,7 @@ const BACKUP = [
   r('GET', '/api/mac/backup/tables', ({ env }) => mac.backupTables(env)),
   r('GET', `/api/mac/backup/table/${ID}`, ({ request, env, m }) => mac.backupTable(request, env, d(m[1]))),
   r('GET', '/api/mac/backup/r2', ({ request, env }) => mac.backupR2List(request, env)),
+  r('GET', '/api/mac/backup/meter', ({ env }) => mac.backupMeter(env)),
   r('GET', '/api/mac/backup/r2/(.+)', ({ request, env, m }) => mac.backupR2Get(request, env, m[1].split('/').map(d).join('/'))),
 ];
 
@@ -348,12 +351,19 @@ export async function daily(env) {
   const ended = (await env.DB.prepare("SELECT id FROM job WHERE status IN ('done','failed','cancelled') AND done_at BETWEEN ? AND ?").bind(t - 10 * DAY, t - 3 * DAY).all()).results;
   for (const j of ended) await lib.deletePrefix(env, `jobs/${j.id}/`);
   await finalize(env);
+  try { await reconcile(env); } catch (e) { console.error('meowsic-cloud reconcile', e?.name || 'Error', String(e?.message || '').slice(0, 200)); }
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, rawEnv, ctx) {
+    // R2 only through the meter (src/meter.js): every call counted, refused past the caps
+    const { env, meter } = withMeter(rawEnv);
     try { return await handle(request, env, ctx); }
     catch (e) { return withHeaders(errorResponse(e, request), CSP_JSON.replace("'none'; frame", "'none'; style-src 'unsafe-inline'; frame")); }
+    finally { try { await meter.settle(); } catch {} }
   },
-  async scheduled(event, env, ctx) { ctx.waitUntil(daily(env)); },
+  async scheduled(event, rawEnv, ctx) {
+    const { env, meter } = withMeter(rawEnv);
+    ctx.waitUntil(daily(env).finally(() => meter.settle().catch(() => {})));
+  },
 };

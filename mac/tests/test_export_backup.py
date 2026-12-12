@@ -275,3 +275,68 @@ def test_export_into_the_cloud_d1_schema(library, tmp_path):
     assert {'feedback', 'failure'} <= set(rep['tables']) or not any(t in ('feedback', 'failure') for t in rep['tables'])
     man = json.loads((tmp_path / 'o' / 'r2-manifest.json').read_text())
     assert all(m['key'] == f'items/{m["item"]}/{m["name"]}' for m in man)
+
+
+# ---------- never pay: R2 caps (cloud/src/meter.js) ----------
+
+def test_r2_caps_match_the_worker():
+    from common import R2_CAPS
+    js = (REPO / 'cloud' / 'src' / 'meter.js').read_text()
+    import re
+    m = re.search(r'export const CAPS = \{ bytes: (\d+) \* GB, classA: ([\d_]+), classB: ([\d_]+) \}', js)
+    assert m, 'CAPS not found in meter.js'
+    assert R2_CAPS == {'bytes': int(m.group(1)) * 1000 ** 3, 'classA': int(m.group(2).replace('_', '')), 'classB': int(m.group(3).replace('_', ''))}
+
+
+def _upload_dry(out, library, *extra):
+    return subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'upload', '--out', str(out), '--bucket', 'meowsic-files', '--data', str(library), *extra],
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_exporter_prints_its_plan_and_refuses_past_the_caps(library, tmp_path):
+    from common import R2_CAPS
+    out = tmp_path / 'export'
+    ex.export(library, out)
+    man = json.loads((out / 'r2-manifest.json').read_text())
+    total = sum(m['size'] for m in man)
+    ok = _upload_dry(out, library)
+    assert ok.returncode == 0, ok.stderr
+    assert f'R2 upload plan: {len(man):,} objects' in ok.stderr and f'{len(man):,} Class A ops' in ok.stderr
+    assert 'cap 7.00 GB' in ok.stderr and 'not read from the D1 meter' in ok.stderr
+    assert ok.stdout.count('wrangler') == len(man)  # dry run: the commands
+    # one byte over the storage cap: refused, nothing printed to run
+    full = _upload_dry(out, library, '--current-bytes', str(R2_CAPS['bytes'] - total + 1))
+    assert full.returncode == 2 and 'REFUSED: this would store' in full.stderr and 'job work files' in full.stderr
+    assert full.stdout.strip() == ''
+    exact = _upload_dry(out, library, '--current-bytes', str(R2_CAPS['bytes'] - total))
+    assert exact.returncode == 0
+    a = _upload_dry(out, library, '--current-class-a', str(R2_CAPS['classA'] - len(man) + 1))
+    assert a.returncode == 2 and 'Class A ops this month is over' in a.stderr
+    # --apply --remote without the meter is refused before anything runs
+    r = _upload_dry(out, library, '--apply', '--remote')
+    assert r.returncode == 2 and '--meter-d1' in r.stderr
+    p = ex.upload_plan(man, {'bytes': 5, 'classA': 7, 'classB': 0})
+    assert p['storedAfter'] == 5 + total and p['classAAfter'] == 7 + len(man) and p['classB'] == 0 and not p['refused']
+
+
+def test_backup_refuses_near_the_class_b_budget_and_limits_its_reads(fake, helper_env, tmp_path):
+    for i in range(5): fake.put_r2(f'items/s-x{i}/p{i}.png', b'page %d' % i)
+    fake.d1.executescript('CREATE TABLE t (id INTEGER PRIMARY KEY);')
+    dest = tmp_path / 'b'
+    cap = fake.meter['caps']['classB']
+    fake.meter['classB'] = int(cap * 0.9) - 4  # 5 downloads would pass 90 %
+    r = run_backup(helper_env, dest)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert 'R2 backup plan: 5 new / changed objects; 5 downloads = 5 Class B reads' in r.stderr and 'REFUSED' in r.stderr
+    assert fake.meter['classB'] == int(cap * 0.9) - 4  # nothing was downloaded
+    assert not (dest / 'd1').exists() or not any((dest / 'd1').iterdir())
+    # --max-reads: only that many now, the rest next run (incremental)
+    fake.meter['classB'] = 0
+    r = run_backup(helper_env, dest, '--max-reads', '2')
+    assert r.returncode == 0, r.stderr
+    res = json.loads(r.stdout)
+    assert res['r2']['downloaded'] == 2 and res['r2']['later'] == 3 and fake.meter['classB'] == 2
+    r = run_backup(helper_env, dest)
+    res = json.loads(r.stdout)
+    assert res['r2']['downloaded'] == 3 and 'later' not in res['r2'] and fake.meter['classB'] == 5
+    assert json.loads(run_backup(helper_env, dest).stdout)['plan']['reads'] == 0

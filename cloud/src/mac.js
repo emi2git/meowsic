@@ -138,7 +138,7 @@ export async function putResult(request, env, id, name) {
 async function outText(env, key) { return (await (await env.FILES.get(key)).text()); }
 async function copy(env, from, to, contentType) {
   const o = await env.FILES.get(from);
-  const put = await env.FILES.put(to, o.body, { httpMetadata: { contentType } });
+  const put = await env.FILES.put(to, o.body, { httpMetadata: { contentType }, sizeHint: o.size });
   return put.size;
 }
 
@@ -263,6 +263,15 @@ export async function backupR2List(request, env) {
   return json({ objects: l.objects.map((o) => ({ key: o.key, size: o.size, etag: o.etag, uploaded: o.uploaded.getTime() })), cursor: l.truncated ? l.cursor : null, truncated: l.truncated });
 }
 export async function backupR2Get(request, env, key) {
-  if (!(await env.FILES.head(key))) throw new HttpError(404, 'No such object');
-  return serveKey(request, env, key, key.split('/').pop());
+  // one Class B read per object (serveKey would head + get): the backup's read budget is planned per object
+  const obj = await env.FILES.get(key);
+  if (!obj) throw new HttpError(404, 'No such object');
+  return new Response(obj.body, { headers: { 'Content-Type': 'application/octet-stream', ETag: obj.httpEtag, 'Content-Length': String(obj.size), 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': 'attachment' } });
+}
+
+/** GET /api/mac/backup/meter: the R2 meter, so the backup can refuse before it uses up the month's reads. */
+export async function backupMeter(env) {
+  const { usage } = await import('./meter.js');
+  return json(await usage(env));
 }

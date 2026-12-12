@@ -3,6 +3,7 @@
 import { HttpError, json, readText, sameOrigin } from './http.js';
 import { esc, page, adminNav, fmtTime } from './html.js';
 import { decide, approvedPage } from './access.js';
+import { usage as r2Usage, GB } from './meter.js';
 
 const place = (r) => [r.city, r.country].filter(Boolean).join(', ') || '—';
 
@@ -15,7 +16,25 @@ export async function usage(env) {
     env.DB.prepare('SELECT email, device_id, started, last, requests, ip, country, city, path FROM visits ORDER BY last DESC LIMIT 100'),
     env.DB.prepare('SELECT (SELECT COUNT(*) FROM visits WHERE last>?1) AS visits_day, (SELECT COUNT(*) FROM visits WHERE last>?2) AS visits_week, (SELECT COUNT(*) FROM access_requests WHERE status=\'pending\') AS pending, (SELECT COUNT(*) FROM email_log WHERE sent=0 AND at>?2) AS unsent').bind(day, week),
   ]);
-  return { users: users.results, devices: devices.results, visits: visits.results, counts: counts.results[0] };
+  return { users: users.results, devices: devices.results, visits: visits.results, counts: counts.results[0], r2: await r2Usage(env) };
+}
+
+// The R2 meter (meter.js): Cloudflare must never charge, so the Worker refuses past these caps.
+const pct = (n, cap) => Math.min(100, Math.round((100 * n) / cap));
+function meterRow(label, n, cap, fmt) {
+  const p = pct(n, cap);
+  return `<tr class="r2-${label.split(' ')[0].toLowerCase()}"><td>${esc(label)}</td><td>${esc(fmt(n))}</td><td>${esc(fmt(cap))}</td><td><meter min="0" max="100" low="70" high="90" optimum="0" value="${p}"></meter> ${p}%${p >= 100 ? ' <strong>refused</strong>' : ''}</td></tr>`;
+}
+export function meterHtml(r) {
+  const gb = (b) => `${(b / GB).toFixed(2)} GB`, n = (x) => Number(x).toLocaleString('en-US');
+  return `<h2 id="r2-meter">File storage (R2): never pay</h2><table><tr><th></th><th>Used</th><th>Cap</th><th></th></tr>
+${meterRow('Stored', r.bytes, r.caps.bytes, gb)}
+${meterRow('Class A ops (writes, lists) this month', r.classA, r.caps.classA, n)}
+${meterRow('Class B ops (reads) this month', r.classB, r.caps.classB, n)}</table>
+<p class="muted">Month ${esc(r.month)} (UTC); the op counts start again on ${esc(new Date(r.resetAt).toISOString().slice(0, 10))}.
+${r.reconciledAt ? `Stored bytes checked against R2 ${esc(fmtTime(r.reconciledAt))} (${n(r.objects)} objects, off by ${n(r.drift || 0)} bytes).` : 'Stored bytes not yet checked against R2 (the daily cron does it).'}
+Account split (shared with Emi Xiao Yang): Meowsic ${gb(r.share.account.bytes - r.share.xiaoYang.bytes)} / ${n(r.caps.classA)} / ${n(r.caps.classB)}, Xiao Yang ${gb(r.share.xiaoYang.bytes)} / ${n(r.share.xiaoYang.classA)} / ${n(r.share.xiaoYang.classB)};
+free tier ${gb(r.share.free.bytes)} / ${n(r.share.free.classA)} / ${n(r.share.free.classB)}.</p>`;
 }
 
 export async function usageJson(env) { return json(await usage(env)); }
@@ -25,6 +44,7 @@ export async function dashboard(env) {
   const devName = new Map(u.devices.map((d) => [d.id, `${d.kind} · ${d.browser}`]));
   return page('Usage · Meowsic admin', `${adminNav()}<h1>Usage</h1>
 <p><a href="/admin/mail">Mail</a> (${u.counts.unsent} not sent, kept here) · ${u.counts.visits_day} visits in 24 h · ${u.counts.visits_week} in 7 days · ${u.counts.pending ? `<a href="/admin/requests">${u.counts.pending} access request(s) waiting</a>` : 'no requests waiting'}</p>
+${meterHtml(u.r2)}
 <h2>Who</h2><table><tr><th>Email</th><th>Status</th><th>Devices</th><th>First seen</th><th>Last seen</th><th>Requests</th></tr>
 ${u.users.map((r) => `<tr><td>${esc(r.email)}${r.role === 'admin' ? ' <span class="muted">admin</span>' : ''}</td><td>${esc(r.status)}</td><td>${r.devices}</td><td>${esc(fmtTime(r.first_seen))}</td><td>${esc(fmtTime(r.last_seen))}</td><td>${r.requests}</td></tr>`).join('')}</table>
 <h2>Devices</h2>${DEVICE_NOTE}${deviceTable(u.devices)}

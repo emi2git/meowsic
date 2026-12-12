@@ -5,7 +5,13 @@
                         [--cloud-schema F.sql …]  other D1 schema files    [--mac-schema]  the Mac's own tables
   mac/export_to_cloud.py upload --out <dir> --bucket <name>            dry run: prints the wrangler commands
   mac/export_to_cloud.py upload --out <dir> --bucket <name> --apply --local --config <wrangler.toml> [--env dev] [--persist-to D]
-  mac/export_to_cloud.py upload --out <dir> --bucket <name> --apply --remote     (the user, at cutover only)
+  mac/export_to_cloud.py upload --out <dir> --bucket <name> --apply --remote --meter-d1 DB --config <wrangler.toml>   (the user, at cutover only)
+
+Never pay (cloud/SETUP.md): `upload` first prints its plan (bytes, objects, Class A ops, the resulting stored total vs
+the 7 GB cap and the month's Class A vs its cap) and refuses (exit 2) when it would go past a cap. The current usage
+is read from the D1 meter (`--meter-d1 <database>`, same --local / --remote / --config / --env / --persist-to), which
+`--apply` then also updates (bytes + Class A of what was uploaded); without it the usage is taken from
+--current-bytes / --current-class-a (default 0, said so). --remote needs --meter-d1.
 
 Refuses ~/Documents/Meowsic itself (copy it first: `cp -c -R ~/Documents/Meowsic /tmp/meowsic-copy`; the copy must not be
 in use). Reads the copy read-only. Writes into --out:
@@ -32,7 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_schema as cs  # noqa: E402
-from common import Fatal, guard_not_live, safe_key, sha256_file  # noqa: E402
+from common import GB, R2_CAPS, Fatal, guard_not_live, safe_key, sha256_file  # noqa: E402
 
 FILE_COLS = {  # DB columns naming a file inside the item's folder
     'sheet_page': ['file'], 'score': ['musicxml', 'musicxml_original', 'midi', 'pdf', 'vocal_audio'],
@@ -194,15 +200,73 @@ def wrangler_bin() -> list[str]:
     return [w] if w else ['npx', '--no-install', 'wrangler']
 
 
-def upload(out: Path, bucket: str, apply=False, remote=False, local=False, config=None, persist=None, data=None, env=None) -> dict:
+def _d1(meter_d1, remote, local, config, persist, env):
+    cmd = [*wrangler_bin(), 'd1', 'execute', meter_d1, '--remote' if remote else '--local']
+    if config: cmd += ['--config', str(config)]
+    if env: cmd += ['--env', env]
+    if persist: cmd += ['--persist-to', str(persist)]
+    return cmd
+
+
+def _run_d1(base, sql, config):
+    r = subprocess.run([*base, '--json', '--command', sql], capture_output=True, text=True,
+                       env={**os.environ, 'WRANGLER_SEND_METRICS': 'false', 'CI': '1'}, cwd=str(Path(config).resolve().parent) if config else None)
+    if r.returncode: raise Fatal(f'reading / writing the R2 meter in D1 failed: {(r.stderr or r.stdout)[-300:]}')
+    return json.loads(r.stdout)[0]['results']
+
+
+def current_usage(base, config) -> dict:
+    """The D1 meter now (cloud/migrations/0002_r2_meter.sql): {bytes, classA, classB, month}."""
+    month = time.strftime('%Y-%m', time.gmtime())
+    rows = _run_d1(base, f"SELECT (SELECT bytes FROM r2_stored WHERE id=1) AS bytes, (SELECT class_a FROM r2_usage WHERE month='{month}') AS a, "
+                         f"(SELECT class_b FROM r2_usage WHERE month='{month}') AS b", config)
+    r = rows[0] if rows else {}
+    return {'bytes': r.get('bytes') or 0, 'classA': r.get('a') or 0, 'classB': r.get('b') or 0, 'month': month}
+
+
+def upload_plan(manifest, cur: dict) -> dict:
+    """What an upload will use: one PutObject (Class A) per object; no reads."""
+    nbytes, n = sum(m['size'] for m in manifest), len(manifest)
+    p = {'objects': n, 'bytes': nbytes, 'classA': n, 'classB': 0, 'storedBefore': cur['bytes'], 'storedAfter': cur['bytes'] + nbytes,
+         'classABefore': cur['classA'], 'classAAfter': cur['classA'] + n, 'caps': R2_CAPS, 'source': cur.get('source', 'meter'), 'refused': []}
+    if p['storedAfter'] > R2_CAPS['bytes']: p['refused'].append('storage')
+    if p['classAAfter'] > R2_CAPS['classA']: p['refused'].append('classA')
+    return p
+
+
+def print_plan(p, file=sys.stderr):
+    gb = lambda b: f'{b / GB:.2f} GB'
+    print(f"R2 upload plan: {p['objects']:,} objects, {gb(p['bytes'])} ({p['bytes']:,} bytes), {p['classA']:,} Class A ops (PutObject), "
+          f"{p['classB']} Class B.", file=file)
+    print(f"  stored: {gb(p['storedBefore'])} now -> {gb(p['storedAfter'])} after, cap {gb(p['caps']['bytes'])} (Meowsic's share; never pay)", file=file)
+    print(f"  Class A this month: {p['classABefore']:,} -> {p['classAAfter']:,}, cap {p['caps']['classA']:,}", file=file)
+    if p['source'] != 'meter': print(f"  (current usage {p['source']}: not read from the D1 meter)", file=file)
+    if 'storage' in p['refused']:
+        print(f"REFUSED: this would store {gb(p['storedAfter'])}, over the {gb(p['caps']['bytes'])} cap. Nothing uploaded.\n"
+              "  Make it smaller first (in the export, not the library): leave out job work files and the Trash, old score versions\n"
+              "  and history copies, or resized page images instead of the originals; or raise the cap only if Xiao Yang's share allows.", file=file)
+    if 'classA' in p['refused']:
+        print(f"REFUSED: {p['classAAfter']:,} Class A ops this month is over the {p['caps']['classA']:,} cap. Run it next month (or in parts).", file=file)
+
+
+def upload(out: Path, bucket: str, apply=False, remote=False, local=False, config=None, persist=None, data=None, env=None,
+           meter_d1=None, current_bytes=0, current_class_a=0) -> dict:
     if apply and remote == local: raise Fatal('with --apply say exactly one of --remote / --local')
+    if remote and not meter_d1: raise Fatal('--remote needs --meter-d1 <database> (the R2 meter is read before and updated after the upload)')
     manifest = json.loads((out / 'r2-manifest.json').read_text())
     base = Path(data) if data else None
     if base is None:
         rep = json.loads((out / 'report.json').read_text())
         base = Path(rep.get('data', ''))
     base = guard_not_live(base, 'data folder')
-    done, failed = 0, []
+    d1base = _d1(meter_d1, remote, local, config, persist, env) if meter_d1 and (remote or local) else None
+    cur = current_usage(d1base, config) if d1base else {'bytes': int(current_bytes), 'classA': int(current_class_a), 'classB': 0,
+                                                         'source': 'given (--current-bytes / --current-class-a)'}
+    plan = upload_plan(manifest, cur)
+    print_plan(plan)
+    if plan['refused']:
+        return {'files': len(manifest), 'uploaded': 0, 'failed': [], 'dryRun': not apply, 'refused': plan['refused'], 'plan': plan}
+    done, failed, up_bytes = 0, [], 0
     for m in manifest:
         p = base / m['path']
         cmd = [*wrangler_bin(), 'r2', 'object', 'put', f'{bucket}/{m["key"]}', '--file', str(p), '--content-type', m['contentType']]
@@ -217,8 +281,15 @@ def upload(out: Path, bucket: str, apply=False, remote=False, local=False, confi
         r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, 'WRANGLER_SEND_METRICS': 'false'},
                            cwd=str(Path(config).resolve().parent) if config else None)  # wrangler's .wrangler/ cache goes there
         if r.returncode: failed.append({'key': m['key'], 'why': (r.stderr or r.stdout)[-300:]})
-        else: done += 1
-    return {'files': len(manifest), 'uploaded': done, 'failed': failed, 'dryRun': not apply}
+        else: done += 1; up_bytes += m['size']
+    if apply and d1base:  # the Worker's meter did not see these uploads: add them (a failed put may still have run: count them all)
+        n = len(manifest)
+        month = time.strftime('%Y-%m', time.gmtime())
+        _run_d1(d1base, f"INSERT INTO r2_usage(month, class_a, class_b, updated_at) VALUES ('{month}', {n}, 0, {int(time.time() * 1000)}) "
+                        f"ON CONFLICT(month) DO UPDATE SET class_a = class_a + {n}", config)
+        _run_d1(d1base, f"INSERT INTO r2_stored(id, bytes, objects) VALUES (1, {up_bytes}, {done}) "
+                        f"ON CONFLICT(id) DO UPDATE SET bytes = bytes + {up_bytes}, objects = objects + {done}", config)
+    return {'files': len(manifest), 'uploaded': done, 'failed': failed, 'dryRun': not apply, 'plan': plan}
 
 
 def _sh(s: str) -> str:
@@ -244,6 +315,9 @@ def main(argv=None):
     u.add_argument('--config')
     u.add_argument('--env', help='a wrangler environment of that config (e.g. dev, for a local test)')
     u.add_argument('--persist-to')
+    u.add_argument('--meter-d1', help='D1 database holding the R2 meter (e.g. DB): read before, updated after (needed with --remote)')
+    u.add_argument('--current-bytes', type=int, default=0, help='without --meter-d1: bytes already in R2')
+    u.add_argument('--current-class-a', type=int, default=0, help='without --meter-d1: Class A ops already used this month')
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'export':
@@ -254,8 +328,10 @@ def main(argv=None):
                               'bytes': rep['files']['bytes'], 'missing': len(rep['files']['missing']), 'oversize': len(rep['oversize']),
                               'verify': rep['verify'], 'notes': len(rep['notes'])}, indent=1))
             return 0 if rep['verify']['ok'] else 1
-        r = upload(Path(a.out), a.bucket, a.apply, a.remote, a.local, a.config, a.persist_to, a.data, a.env)
+        r = upload(Path(a.out), a.bucket, a.apply, a.remote, a.local, a.config, a.persist_to, a.data, a.env,
+                   a.meter_d1, a.current_bytes, a.current_class_a)
         if a.apply: print(json.dumps(r, indent=1))
+        if r.get('refused'): return 2
         return 0 if not r['failed'] else 1
     except Fatal as e:
         print(f'export_to_cloud: {e}', file=sys.stderr)

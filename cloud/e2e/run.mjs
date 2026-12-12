@@ -138,6 +138,15 @@ async function main() {
   const dash = await A.page.content();
   check(dash.includes('Mac · Chrome') && dash.includes('iPhone · Safari') && dash.includes(ADMIN), 'the dashboard shows who + both devices');
   await shot(A.page, '5-dashboard');
+  // the R2 meter (never pay): stored GB vs the 7 GB cap, Class A / B this month vs their caps, the reset date
+  const meter = await A.page.evaluate(() => {
+    const cells = (sel) => [...document.querySelectorAll(`${sel} td`)].map((td) => td.textContent.trim());
+    return { title: document.querySelector('#r2-meter')?.textContent || '', stored: cells('tr.r2-stored'), a: cells('tr.r2-class').slice(0, 3), b: cells('tr.r2-class:last-of-type'),
+      note: document.querySelector('#r2-meter + table + p')?.textContent || '' };
+  });
+  const reset = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  check(/never pay/.test(meter.title) && meter.stored[2] === '7.00 GB' && meter.a[2] === '400,000' && meter.b[2] === '4,000,000'
+    && Number(meter.b[1].replace(/,/g, '')) > 0 && meter.note.includes(reset), `the admin page shows the R2 meter (${JSON.stringify(meter).slice(0, 300)})`);
   await A.page.goto(`${base}/`, { waitUntil: 'networkidle0' });
   const usage = await A.page.evaluate(async () => (await (await fetch('/api/admin/usage')).json()).devices.length);
   check(usage === 2, 'the usage API lists both devices');

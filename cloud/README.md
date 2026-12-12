@@ -28,10 +28,11 @@ Worker  src/index.js   (run_worker_first: every request, pages too, passes it)
   ├─ undo.js      Activities + 24 h Undo for the writes above; daily Final
   ├─ jobs.js      job queue as the app sees it (create / list / cancel / upload / retry)
   ├─ mac.js       /api/mac/*: the Mac helper (claim with lease, inputs, results, done / failed) + backup scope
-  └─ maconly.js   501 answers for what still needs the Mac or the browser engine
+  ├─ maconly.js   501 answers for what still needs the Mac or the browser engine
+  └─ meter.js     the R2 meter: every R2 call counted in D1 before it runs, refused past the caps (never pay)
         │
-        ├─ D1  "meowsic"        migrations/0001_init.sql
-        └─ R2  "meowsic-files"  (private; only through the Worker)
+        ├─ D1  "meowsic"        migrations/0001_init.sql, 0002_r2_meter.sql
+        └─ R2  "meowsic-files"  (private, Standard class; only through the Worker's metered binding)
 ```
 
 Why one Worker with static assets instead of a separate Pages project: one origin (cookies, `/api` same-origin, one
@@ -41,7 +42,27 @@ response, the app shell included. Static assets on Workers are free like Pages.
 Free-plan limits it is built for: 10 ms CPU per request (no image / XML processing in the Worker; the library list
 and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a write bumps `cloud_meta.gen`),
 100 MB request bodies (uploads capped at 60 MB per sheet upload, 25 MB per page, 80 MB per audio file),
-100 k requests / day, D1 5 M rows read / 100 k written per day, R2 10 GB (the library is ~3.9 GB).
+100 k requests / day, D1 5 M rows read / 100 k written per day, R2 10 GB (the library's files are ~3.5 GB).
+
+## Never pay: the R2 meter (`src/meter.js`, SETUP.md "Never pay")
+R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7 GB stored, 400,000 Class A and
+4,000,000 Class B ops per UTC month** (Emi Xiao Yang, same account: 2 GB / 100 k / 1 M; the free tier is 10 GB / 1 M / 10 M).
+- `index.js` `fetch` / `scheduled` replace `env.FILES` with `meteredBucket()` before anything runs (`withMeter`);
+  `scripts/check-r2.mjs` (in `npm test`) fails if an entry point does not, on presigned / S3 URLs, r2.dev, Infrequent
+  Access. Puts are always `storageClass: 'Standard'`.
+- Ops: get / head = Class B; put / list / delete / multipart create, part, complete, abort = Class A (DeleteObject and
+  abort are free at Cloudflare; counted anyway). Each is reserved in D1 `r2_usage` (row per month) by one conditional
+  upsert that fails past the cap: the op then never runs (Class A → 507 `{budget: 'writes', resetAt}`, Class B → 503
+  `{budget: 'reads', resetAt}`). Reservations come in blocks of 1 (A) / 2 (B: head + get of a page view) per request;
+  what a request did not use is given back at its end (`settle`), so the count is exact; a lost give-back only over-counts.
+- Bytes: a put reserves (new − old size) in `r2_stored` before it runs (old size from this request's list / head / get,
+  else one head); past 7 GB → 507 `{budget: 'storage'}`, nothing written; a failed put gives it back; deletes subtract.
+  The daily cron re-counts from a full R2 list (`reconcile`, `drift` = counted − listed). The exporter's direct
+  uploads are added by the exporter (`--meter-d1`).
+- D1 writes: ~1 per request that touches R2 (blocks), well under 100 k / day.
+- Used-up reads don't break the library: `/api/backup` (the list) is built from D1 when the R2 cache can't be read;
+  `/api/health` carries `notice` and the app shows it as a toast; API errors with `budget` are toasts too.
+- `/admin` shows the meter; `GET /api/admin/usage` → `r2`; the backup reads it at `GET /api/mac/backup/meter`.
 
 ## Security
 - **Sign-in, two locks**: Access stops strangers; the Worker verifies the Access JWT itself (RS256 against
@@ -119,7 +140,7 @@ and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a 
 | `GET/POST /api/jobs`, `POST /api/jobs/upload`, `GET /api/jobs/{id}`, `POST …/cancel · dismiss` | queued for the Mac helper |
 | `GET/POST /api/feedback`, `GET/PATCH/DELETE /api/feedback/{id}` | |
 | `GET /api/failures`, `POST /api/failures/{id}/retry` | |
-| `GET /api/admin/usage` | new, admin only |
+| `GET /api/admin/usage` | new, admin only (incl. `r2`: the R2 meter) |
 
 **(b) the browser engine (M-PY, Pyodide)** — the Worker answers `501 {engine: true, detail}` until the engine handles
 them in the page: `POST /api/items/{id}/editnotes`, `…/editnotes/preview`, `…/editnotes/clip` (Edit notes),
@@ -167,7 +188,7 @@ As in the Build plan contract, plus details the contract left open:
   tags / organize → `result.json` (or `result`) stored as the job result.
 - `failed {error}` (≤ 500 chars) → job failed + a Failed jobs row (retry from the app).
 - Backup scope: `GET /api/mac/backup/tables` → `{tables: [{name, sql, rows}], indexes: [sql]}`, `…/table/<name>?after=<rowid>&limit=500` (≤ 1000, `{rows, next}`;
-  rows carry `_rowid`), `…/r2?cursor=&prefix=` (1000 per page), `…/r2/<key>`.
+  rows carry `_rowid`), `…/r2?cursor=&prefix=` (1000 per page), `…/r2/<key>` (one Class B read each), `…/meter` (the R2 meter, no R2 op).
 
 ## Data mapping (Mac → Cloudflare; `mac/export_to_cloud.py`, onto `cloud/migrations` by default)
 | Mac (`~/Documents/Meowsic`) | Cloudflare |
@@ -193,7 +214,7 @@ npm test && npm run e2e     # public-repo scan + unit tests (workerd), then head
 npm run e2e:full            # the whole move on this Mac (below)
 ```
 - `npm test`: `scripts/scan-public.mjs` (the repo is public: no personal emails, ids, hashes, keys in tracked files;
-  exceptions in `scripts/scan-public.allow`), then 9 files, ~90 tests in workerd with local D1 / R2 (a fresh RSA key and
+  exceptions in `scripts/scan-public.allow`), `scripts/check-r2.mjs` (R2 only through the meter), then 11 files, ~106 tests in workerd with local D1 / R2 (a fresh RSA key and
   fresh helper / backup tokens per run; owner `admin@example.com`).
 - `npm run e2e`: applies the migrations to a temp folder, starts `wrangler dev --env dev --local` on a free port,
   drives headless Chrome (`/Applications/Google Chrome.app`), then kills the server and deletes the temp data.

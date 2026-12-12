@@ -28,6 +28,8 @@ class Fake:
         self.d1 = sqlite3.connect(':memory:', check_same_thread=False)
         self.access, self.r2_page, self.n = access, r2_page, 0
         self.requests = []
+        self.meter = {'month': time.strftime('%Y-%m', time.gmtime()), 'bytes': 0, 'classA': 0, 'classB': 0,
+                      'caps': {'bytes': 7 * 1000 ** 3, 'classA': 400_000, 'classB': 4_000_000}}
         self.srv = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
         self.url = f'http://127.0.0.1:{self.srv.server_address[1]}'
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -139,7 +141,10 @@ class Fake:
                     cols = [c[0] for c in cur.description]
                     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
                     return self._send(200, {'rows': rows, 'next': rows[-1]['_rowid'] if len(rows) == lim else None})
+                if path == '/api/mac/backup/meter':
+                    return self._send(200, fake.meter)
                 if path == '/api/mac/backup/r2':
+                    fake.meter['classA'] += 1
                     keys = sorted(fake.r2)
                     i = int(q.get('cursor') or 0)
                     part = keys[i:i + fake.r2_page]
@@ -149,6 +154,7 @@ class Fake:
                                             'cursor': str(i + fake.r2_page) if more else None, 'truncated': more})
                 mt = re.fullmatch(r'/api/mac/backup/r2/(.+)', path)
                 if mt and mt.group(1) in fake.r2:
+                    fake.meter['classB'] += 1
                     return self._send(200, raw=fake.r2[mt.group(1)]['data'], ctype='application/octet-stream')
                 return self._send(404, {})
         return H

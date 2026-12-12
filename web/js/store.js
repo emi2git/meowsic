@@ -54,13 +54,14 @@ async function api(method, path, body, { queue = true } = {}) {
   try {
     const r = await fetch('/api' + path, opts);
     if (r.headers.get('X-Meowsic-Offline')) throw new Error('offline'); // the service worker: no network and nothing cached
-    if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).detail || `Request failed (${r.status})`), { status: r.status });
+    if (!r.ok) { const b = await r.json().catch(() => ({})); throw Object.assign(new Error(b.detail || `Request failed (${r.status})`), { status: r.status, budget: b.budget }); }
     return r.status === 204 ? null : r.json();
   } catch (e) {
     if (queue && !e.status) { const box = ls.get(OUTBOX) || []; box.push([method, path, body]); ls.set(OUTBOX, box); }
     if (e.status) console.warn('Meowsic:', e.message);
     // the cloud version: a feature that still needs the Mac (501), a locked or changed score (423 / 412): say so
-    if ([412, 423, 501].includes(e.status)) dispatchEvent(new CustomEvent('meowsic-notice', { detail: e.message }));
+    // a used-up monthly file budget (the cloud's R2 meter: 507 storage / writes, 503 reads) too, and it is not "offline"
+    if ([412, 423, 501].includes(e.status) || e.budget) dispatchEvent(new CustomEvent('meowsic-notice', { detail: e.message }));
     else if (mode === 'server' && !(await ping())) setMode('offline');
     return null;
   }
@@ -81,6 +82,8 @@ async function boot() {
   try {
     if (await ping()) {
       mode = 'server';
+      // the cloud says when a monthly file budget is used up (pages / audio can't open until it resets): say so once
+      if (health.notice) setTimeout(() => dispatchEvent(new CustomEvent('meowsic-notice', { detail: health.notice })), 0);
       await flushOutbox();
       db = await (await fetch('/api/backup', { cache: 'no-store' })).json();
       ls.set(CACHE, db);

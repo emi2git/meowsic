@@ -41,10 +41,12 @@ async function gen(env) {
 async function cached(env, name, build) {
   const g = await gen(env);
   const key = `cache/${name}.json`;
-  const obj = await env.FILES.get(key);
+  // a used-up R2 budget (meter.js) must not break the library: the list is then built from D1 alone, uncached
+  const soft = async (f) => { try { return await f(); } catch (e) { if (e?.extra?.budget) return null; throw e; } };
+  const obj = await soft(() => env.FILES.get(key));
   if (obj && obj.customMetadata?.gen === g) return new Response(obj.body, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
   const text = JSON.stringify(await build());
-  await env.FILES.put(key, text, { customMetadata: { gen: g }, httpMetadata: { contentType: 'application/json' } });
+  await soft(() => env.FILES.put(key, text, { customMetadata: { gen: g }, httpMetadata: { contentType: 'application/json' } }));
   return new Response(text, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 

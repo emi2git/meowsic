@@ -18,6 +18,11 @@ Layout in DEST:
   r2/objects/<key>, r2/index.json (size / etag / sha256 per key); objects gone from R2 move to r2/deleted/<day>/<key>
   last-run.json; incremental: an R2 object is downloaded again only when its size or etag changed.
 Settings: --dest, else env MEOWSIC_BACKUP_DIR, else "backupDir" in ~/Library/Application Support/Meowsic/mac-cloud.json.
+Never pay (cloud/SETUP.md): every object download is one R2 Class B read. Before it downloads anything the backup
+lists R2 (Class A, 1 per 1000 objects), reads the Worker's meter (`GET /api/mac/backup/meter`), prints its plan
+(objects to download, Class B reads, the month's reads after it vs the cap) and refuses to run (exit 2) when the
+month's Class B would go past NEARLY (90 %) of Meowsic's cap. --max-reads N (default 50000) downloads at most N objects
+per run (the rest the next night: the backup is incremental).
 Log: ~/Library/Logs/Meowsic/backup.log (table names, counts, sizes: no row content). A failure notifies (macOS).
 """
 from __future__ import annotations
@@ -38,11 +43,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_schema as cs  # noqa: E402
-from common import (KC_ACCESS_ID, KC_ACCESS_SECRET, KC_BACKUP_TOKEN, Client, Fatal, Lock, check_base_url, guard_not_live,  # noqa: E402
+from common import (KC_ACCESS_ID, KC_ACCESS_SECRET, KC_BACKUP_TOKEN, R2_CAPS, Client, Fatal, Lock, check_base_url, guard_not_live,  # noqa: E402
                     is_local_url, load_config, notify, safe_key, secret, setup_log, sha256_file, short)
 
 log = setup_log('backup')
 PAGE = 500
+NEARLY = 0.9          # refuse when the month's Class B reads would pass 90 % of the cap
+MAX_READS = 50_000    # at most this many downloads per run
 
 
 def dest_dir(arg) -> Path:
@@ -103,35 +110,70 @@ def dump_d1(cl: Client, dest: Path, day: str) -> dict:
     return man
 
 
-def sync_r2(cl: Client, dest: Path, day: str) -> dict:
+def list_r2(cl: Client, dest: Path) -> dict:
+    """The R2 listing vs the local index: {listed: [objects], todo: [objects to download], lists: Class A pages}."""
+    ip = dest / 'r2' / 'index.json'
+    index = json.loads(ip.read_text()) if ip.exists() else {}
+    listed, todo, cursor, lists = [], [], None, 0
+    while True:
+        _, page = cl.json('GET', '/api/mac/backup/r2' + (f'?cursor={_q(cursor)}' if cursor else ''))
+        lists += 1
+        for o in page.get('objects') or []:
+            key = safe_key(o['key'])
+            listed.append(o)
+            have = index.get(key)
+            if have and have.get('size') == o.get('size') and have.get('etag') == o.get('etag') and (dest / 'r2' / 'objects' / key).is_file():
+                continue
+            todo.append(o)
+        cursor = page.get('cursor')
+        if not page.get('truncated') or not cursor: break
+    return {'listed': listed, 'todo': todo, 'lists': lists}
+
+
+def read_plan(meter: dict, todo: list, lists: int, max_reads: int) -> dict:
+    cap = int(((meter or {}).get('caps') or {}).get('classB') or R2_CAPS['classB'])
+    cap = min(cap, R2_CAPS['classB'])
+    used = int((meter or {}).get('classB') or 0)
+    reads = min(len(todo), max_reads)
+    limit = int(cap * NEARLY)
+    return {'objects': len(todo), 'reads': reads, 'later': len(todo) - reads, 'bytes': sum(int(o.get('size') or 0) for o in todo[:reads]),
+            'classA': lists, 'classBUsed': used, 'classBAfter': used + reads, 'classBCap': cap, 'refuseAbove': limit,
+            'refused': used + reads > limit}
+
+
+def plan_text(p: dict) -> str:
+    later = f", {p['later']} left for the next run (--max-reads)" if p['later'] else ''
+    t = (f"R2 backup plan: {p['objects']} new / changed objects; {p['reads']} downloads = {p['reads']} Class B reads ({p['bytes']} bytes)"
+         f"{later}; "
+         f"{p['classA']} list call(s) = Class A. Class B this month: {p['classBUsed']:,} -> {p['classBAfter']:,} of {p['classBCap']:,} "
+         f"(refused above {p['refuseAbove']:,}).")
+    if p['refused']:
+        t += ' REFUSED: the month\'s read budget is nearly used up (Cloudflare must never charge). Nothing downloaded; it runs again next month.'
+    return t
+
+
+def sync_r2(cl: Client, dest: Path, day: str, lst: dict, reads: int) -> dict:
     root = dest / 'r2'
     objs = root / 'objects'
     objs.mkdir(parents=True, exist_ok=True)
     ip = root / 'index.json'
     index = json.loads(ip.read_text()) if ip.exists() else {}
-    seen, got, nbytes, cursor = set(), 0, 0, None
-    while True:
-        _, page = cl.json('GET', '/api/mac/backup/r2' + (f'?cursor={_q(cursor)}' if cursor else ''))
-        for o in page.get('objects') or []:
-            key = safe_key(o['key'])
-            seen.add(key)
-            have = index.get(key)
-            p = objs / key
-            if have and have.get('size') == o.get('size') and have.get('etag') == o.get('etag') and p.is_file():
-                continue
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_name(p.name + '.partial')
-            n, sha, md5 = cl.download('/api/mac/backup/r2/' + _q(key, '/'), tmp, int(o.get('size') or 0) + 1 if o.get('size') is not None else 1 << 34, timeout=600)
-            if o.get('size') is not None and n != o['size']:
-                tmp.unlink(missing_ok=True); raise RuntimeError(f'r2 {key}: size {n} != {o["size"]}')
-            et = str(o.get('etag') or '').strip('"')
-            if len(et) == 32 and all(ch in '0123456789abcdef' for ch in et) and et != md5:
-                tmp.unlink(missing_ok=True); raise RuntimeError(f'r2 {key}: md5 does not match the etag')
-            tmp.replace(p)
-            index[key] = {'size': n, 'etag': o.get('etag'), 'uploaded': o.get('uploaded'), 'sha256': sha}
-            got += 1; nbytes += n
-        cursor = page.get('cursor')
-        if not page.get('truncated') or not cursor: break
+    seen = {safe_key(o['key']) for o in lst['listed']}
+    got, nbytes = 0, 0
+    for o in lst['todo'][:reads]:
+        key = safe_key(o['key'])
+        p = objs / key
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + '.partial')
+        n, sha, md5 = cl.download('/api/mac/backup/r2/' + _q(key, '/'), tmp, int(o.get('size') or 0) + 1 if o.get('size') is not None else 1 << 34, timeout=600)
+        if o.get('size') is not None and n != o['size']:
+            tmp.unlink(missing_ok=True); raise RuntimeError(f'r2 {key}: size {n} != {o["size"]}')
+        et = str(o.get('etag') or '').strip('"')
+        if len(et) == 32 and all(ch in '0123456789abcdef' for ch in et) and et != md5:
+            tmp.unlink(missing_ok=True); raise RuntimeError(f'r2 {key}: md5 does not match the etag')
+        tmp.replace(p)
+        index[key] = {'size': n, 'etag': o.get('etag'), 'uploaded': o.get('uploaded'), 'sha256': sha}
+        got += 1; nbytes += n
     gone = [k for k in index if k not in seen]
     for k in gone:  # never deleted here: kept under r2/deleted/<day>/
         src = objs / k
@@ -143,8 +185,11 @@ def sync_r2(cl: Client, dest: Path, day: str) -> dict:
     tmpi = ip.with_suffix('.tmp')
     tmpi.write_text(json.dumps(index, indent=0))
     tmpi.replace(ip)
-    log.info('r2: %d objects, %d new / changed (%d bytes), %d gone', len(seen), got, nbytes, len(gone))
-    return {'objects': len(seen), 'downloaded': got, 'bytes': nbytes, 'deleted': len(gone)}
+    later = len(lst['todo']) - got
+    log.info('r2: %d objects, %d new / changed (%d bytes), %d gone, %d left for the next run', len(seen), got, nbytes, len(gone), later)
+    res = {'objects': len(seen), 'downloaded': got, 'bytes': nbytes, 'deleted': len(gone)}
+    if later: res['later'] = later
+    return res
 
 
 def prune(dest: Path, keep: int) -> list[str]:
@@ -171,19 +216,26 @@ def verify(dest: Path, dump: Path | None = None) -> dict:
     return {'ok': not (bad or rows_bad or r2_bad), 'dump': dump.name, 'badFiles': bad, 'badTables': rows_bad, 'badObjects': r2_bad[:50]}
 
 
-def backup(dest: Path, keep: int, url=None) -> dict:
+def backup(dest: Path, keep: int, url=None, max_reads=MAX_READS) -> dict:
     with Lock('.cloud-backup.lock'):
         cl = client(url)
         dest.mkdir(parents=True, exist_ok=True)
         day = datetime.date.today().isoformat()
         t0 = time.time()
+        # never pay: plan the R2 reads and check them against the month's budget before anything is downloaded
+        _, meter = cl.json('GET', '/api/mac/backup/meter')
+        lst = list_r2(cl, dest)
+        plan = read_plan(meter, lst['todo'], lst['lists'], max_reads)
+        print(plan_text(plan), file=sys.stderr)
+        log.info('plan: %s', json.dumps(plan))
+        if plan['refused']: raise Fatal(plan_text(plan))
         d1 = dump_d1(cl, dest, day)
-        r2 = sync_r2(cl, dest, day)
+        r2 = sync_r2(cl, dest, day, lst, plan['reads'])
         v = verify(dest, dest / 'd1' / day)
         if not v['ok']: raise RuntimeError(f'verify failed: {v}')
         pruned = prune(dest, keep)
         res = {'ok': True, 'day': day, 'secs': round(time.time() - t0, 1), 'rows': sum(d1['tables'].values()),
-               'tables': len(d1['tables']), 'r2': r2, 'pruned': pruned}
+               'tables': len(d1['tables']), 'r2': r2, 'pruned': pruned, 'plan': plan}
         (dest / 'last-run.json').write_text(json.dumps(res, indent=1))
         log.info('backup ok: %s', json.dumps(res))
         return res
@@ -257,6 +309,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd')
     b = sub.add_parser('backup'); b.add_argument('--dest'); b.add_argument('--keep', type=int, default=14); b.add_argument('--url')
+    b.add_argument('--max-reads', type=int, default=MAX_READS, help='download at most this many R2 objects (Class B reads) this run')
     v = sub.add_parser('verify'); v.add_argument('--dest')
     r = sub.add_parser('restore'); r.add_argument('--dest'); r.add_argument('--dump'); r.add_argument('--sqlite')
     r.add_argument('--d1-local'); r.add_argument('--config'); r.add_argument('--persist-to'); r.add_argument('--env', help='wrangler environment of --config (e.g. dev)')
@@ -264,7 +317,7 @@ def main(argv=None):
     cmd = a.cmd or 'backup'
     try:
         if cmd == 'backup':
-            res = backup(dest_dir(getattr(a, 'dest', None)), getattr(a, 'keep', 14), getattr(a, 'url', None))
+            res = backup(dest_dir(getattr(a, 'dest', None)), getattr(a, 'keep', 14), getattr(a, 'url', None), getattr(a, 'max_reads', MAX_READS))
         elif cmd == 'verify':
             res = verify(dest_dir(a.dest))
         else:
