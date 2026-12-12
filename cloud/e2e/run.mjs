@@ -4,73 +4,27 @@
 // change with If-Match (and see a stale save get 412) → open the score → a second device (iPhone) triggers exactly
 // one captured new-device alert → the admin dashboard shows both devices. Everything is cleaned up at the end.
 //   cd cloud && npm run e2e        (SHOTS=<dir> keeps screenshots)
-import { spawn, execFileSync } from 'node:child_process';
-import { generateKeyPairSync, createSign } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import net from 'node:net';
-import zlib from 'node:zlib';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { CHROME, ADMIN, MAC_UA, IPHONE_UA, counts, check, freePort, devVars, freshD1, jwt, makePng, XML, wrangler, startWorker, stopGroup } from './lib.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const CLOUD = join(HERE, '..');
-const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const ADMIN = 'admin@example.com';
-const MAC_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
-
-let failures = 0, passes = 0;
 const cspErrors = [];
-const check = (ok, what) => { if (ok) { passes++; console.log(`  ok   ${what}`); } else { failures++; console.log(`  FAIL ${what}`); } };
-
-const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
-
-// ---------- test key + JWT (like Access) ----------
-const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const jwks = JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'e2e-key', alg: 'RS256', use: 'sig' }] });
-const b64u = (b) => Buffer.from(b).toString('base64url');
-function jwt(email) {
-  const t = Math.floor(Date.now() / 1000);
-  const body = `${b64u(JSON.stringify({ alg: 'RS256', kid: 'e2e-key', typ: 'JWT' }))}.${b64u(JSON.stringify({ aud: ['meowsic-dev-aud'], iss: 'https://meowsic-dev.local', email, iat: t, nbf: t, exp: t + 3600 }))}`;
-  return `${body}.${createSign('RSA-SHA256').update(body).sign(privateKey).toString('base64url')}`;
-}
-
-// ---------- a synthetic sheet image (PNG with stripes, no real music) ----------
-function makePng(w = 240, h = 320) {
-  const raw = Buffer.alloc((w * 3 + 1) * h);
-  for (let y = 0; y < h; y++) { raw[y * (w * 3 + 1)] = 0; for (let x = 0; x < w; x++) { const v = (y % 40 < 2) ? 30 : 250; raw.fill(v, y * (w * 3 + 1) + 1 + x * 3, y * (w * 3 + 1) + 4 + x * 3); } }
-  const crc = (buf) => { let c, crcT = []; for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; } let x = 0xffffffff; for (const b of buf) x = crcT[(x ^ b) & 255] ^ (x >>> 8); return (x ^ 0xffffffff) >>> 0; };
-  const chunk = (type, data) => { const l = Buffer.alloc(4); l.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
-}
-
-const XML = (step) => `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>E2E tune</work-title></work><part-list><score-part id="P1"><part-name>Music</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note><pitch><step>${step}</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure></part></score-partwise>`;
 
 const tmp = mkdtempSync(join(tmpdir(), 'meowsic-cf-e2e-'));
 const envFile = join(tmp, 'dev.env');
-writeFileSync(envFile, `DEV_JWKS='${jwks}'\n`);
-let wrangler = null, browser = null;
-const sh = (args) => execFileSync('npx', ['wrangler', ...args], { cwd: CLOUD, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const sql = (q) => JSON.parse(sh(['d1', 'execute', 'DB', '--local', '--env', 'dev', '--persist-to', tmp, '--json', '--command', q]))[0].results;
+writeFileSync(envFile, devVars());
+let worker = null, browser = null;
+const sql = (q) => JSON.parse(wrangler(['d1', 'execute', 'DB', '--local', '--env', 'dev', '--persist-to', tmp, '--json', '--command', q]))[0].results;
 
 async function main() {
   const port = await freePort();
-  if (port === 5180) throw new Error('refusing the live port');
-  const base = `http://localhost:${port}`;
-  console.log(`e2e: wrangler dev on ${base}, state in ${tmp}`);
-  sh(['d1', 'migrations', 'apply', 'DB', '--local', '--env', 'dev', '--persist-to', tmp]);
-  wrangler = spawn('npx', ['wrangler', 'dev', '--env', 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', tmp, '--env-file', envFile, '--show-interactive-dev-session=false', '--log-level', 'warn'],
-    { cwd: CLOUD, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  let out = '';
-  wrangler.stdout.on('data', (d) => { out += d; }); wrangler.stderr.on('data', (d) => { out += d; });
-  for (let i = 0; ; i++) {
-    try { const r = await fetch(`${base}/request-access`); if (r.status === 200) break; } catch {}
-    if (i > 120) throw new Error('wrangler dev did not start:\n' + out.slice(-2000));
-    await new Promise((r) => setTimeout(r, 500));
-  }
+  console.log(`e2e: wrangler dev on port ${port}, state in ${tmp}`);
+  freshD1(tmp);
+  const w = await startWorker({ port, persist: tmp, envFile });
+  worker = w.proc;
+  const base = w.base;
 
   browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--disable-audio-output', '--no-first-run'] });
   const token = jwt(ADMIN);
@@ -191,12 +145,12 @@ async function main() {
 try {
   await main();
 } catch (e) {
-  failures++;
+  counts.failures++;
   console.log('  FAIL', e.message);
 } finally {
   if (browser) await browser.close().catch(() => {});
-  if (wrangler) { try { process.kill(-wrangler.pid, 'SIGTERM'); } catch {} await new Promise((r) => setTimeout(r, 800)); try { process.kill(-wrangler.pid, 'SIGKILL'); } catch {} }
+  await stopGroup(worker);
   rmSync(tmp, { recursive: true, force: true });
 }
-console.log(`e2e: ${passes} passed, ${failures} failed`);
-process.exit(failures ? 1 : 0);
+console.log(`e2e: ${counts.passes} passed, ${counts.failures} failed`);
+process.exit(counts.failures ? 1 : 0);

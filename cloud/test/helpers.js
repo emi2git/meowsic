@@ -49,8 +49,8 @@ export async function call(path, o = {}) {
 
 export const DEV = (n) => n.toString(16).padStart(32, '0');
 
-export const MAC_TOKEN = '<removed-dev-token>';
-export const BACKUP_TOKEN = '<removed-dev-token>';
+export const MAC_TOKEN = env.TEST_MAC_TOKEN; // fresh per run (vitest.config.js)
+export const BACKUP_TOKEN = env.TEST_BACKUP_TOKEN;
 export function mac(path, o = {}) {
   return call(path, { ...o, as: null, headers: { Authorization: `Bearer ${o.token ?? MAC_TOKEN}`, ...(o.headers || {}) } });
 }

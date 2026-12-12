@@ -1,11 +1,11 @@
 """Adapter between the Mac library (server/schema.sql, items/) and the cloud (D1 tables, R2 keys).
 
-M-CF owns the D1 schema (branch `cloudflare`, cloud/migrations/*.sql). Until it is there this adapter assumes the
-cloud keeps the Mac's tables and columns (D1 is SQLite), with these rules, all in one place so they are easy to change:
+M-CF owns the D1 schema (cloud/migrations/*.sql, the exporter's default). It keeps the Mac's tables and columns
+(D1 is SQLite); the rules, all in one place so they are easy to change:
 
 - SKIP_TABLES: local-only state that is not moved (edit locks, scan caches).
 - RENAME_TABLES / RENAME_COLUMNS: Mac name -> cloud name (empty today).
-- With a cloud schema given (`--cloud-schema cloud/migrations/0001_init.sql …`), each table is loaded into an in-memory
+- With the cloud schema (default: cloud/migrations/*.sql; `--mac-schema` = none), each table is loaded into an in-memory
   SQLite and only the tables and columns the cloud has are exported; the rest is listed in the report.
 - R2 keys: `items/<item id>/<file name>` (M-CF's `itemKey`), whatever the Mac folder is (`<id>`, an older
   `<id> <title>`, a book's `Books/<name>`); file names stay as they are, so the rows naming files (sheet_page.file,
@@ -123,8 +123,13 @@ def write_sql_files(out_dir: Path, prefix: str, statements, per_file=2000, head=
     return files
 
 
+def rows_digest(rows) -> tuple[int, str]:
+    """(rows, sha256 of the rows sorted): the same rows give the same digest wherever they were read."""
+    import hashlib
+    rows = sorted(repr(tuple(r)) for r in rows)
+    return len(rows), hashlib.sha256('\n'.join(rows).encode()).hexdigest()
+
+
 def table_digest(c: sqlite3.Connection, table: str, cols: list[str]) -> tuple[int, str]:
     """(rows, sha256 of the rows sorted) for comparing two copies of a table."""
-    import hashlib
-    rows = sorted(repr(tuple(r)) for r in c.execute(f'SELECT {",".join(ident(x) for x in cols)} FROM {ident(table)}'))
-    return len(rows), hashlib.sha256('\n'.join(rows).encode()).hexdigest()
+    return rows_digest(c.execute(f'SELECT {",".join(ident(x) for x in cols)} FROM {ident(table)}'))

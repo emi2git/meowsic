@@ -170,7 +170,10 @@ def check_inputs(kind, inputs) -> list[dict]:
                 or re.search(r'[\x00-\x1f\x7f\\]', key):
             raise BadJob('bad input key')
         if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= lim['each']: raise BadJob(f'{kind}: input too big or empty')
-        if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha): raise BadJob('input sha256 missing')
+        # the Worker does not hash an audio upload (up to 80 MB: too much CPU for the free plan's 10 ms): its sha256
+        # is '' and only the size is checked; every other input (pages, scores) must carry its sha256
+        upload = kind == 'transcribe' and sha == '' and ext in AUDIO_EXT
+        if not isinstance(sha, str) or not (upload or re.fullmatch(r'[0-9a-f]{64}', sha)): raise BadJob('input sha256 missing')
         total += size
         out.append({'key': key, 'size': size, 'sha256': sha, 'local': f'in-{n}{".jpg" if ext == ".jpeg" else ext}'})
     if total > lim['total']: raise BadJob(f'{kind}: inputs too big in all')
@@ -287,7 +290,7 @@ class Runner:
                 n, sha, _ = self.cl.download(f'/api/mac/files/{_q(i["key"], "/")}', dest, i['size'], timeout=300)
             except ValueError as e:
                 raise BadJob(str(e))
-            if n != i['size'] or sha != i['sha256']:
+            if n != i['size'] or (i['sha256'] and sha != i['sha256']):
                 raise BadJob('an input file does not match its size / sha256')
             sniff(dest, dest.suffix)
             out.append(dest)

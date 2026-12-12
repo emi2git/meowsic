@@ -65,34 +65,34 @@ describe('sign-in (Access JWT + users allowlist)', () => {
   });
 
   it('a valid token for an email not in users → 403 not-allowed', async () => {
-    const r = await call('/api/health', { as: 'stranger@gmail.com' });
+    const r = await call('/api/health', { as: 'stranger@example.com' });
     expect(r.status).toBe(403);
     expect((await r.json()).auth).toBe('not-allowed');
   });
 
   it('pending → 403 pending; revoked → 403 revoked; active → 200', async () => {
-    await addUser('pend@gmail.com', 'pending');
-    await addUser('gone@gmail.com', 'revoked');
-    await addUser('fine@gmail.com', 'active');
-    expect((await (await call('/api/health', { as: 'pend@gmail.com' })).json()).auth).toBe('pending');
-    const rv = await call('/api/health', { as: 'gone@gmail.com' });
+    await addUser('pend@example.com', 'pending');
+    await addUser('gone@example.com', 'revoked');
+    await addUser('fine@example.com', 'active');
+    expect((await (await call('/api/health', { as: 'pend@example.com' })).json()).auth).toBe('pending');
+    const rv = await call('/api/health', { as: 'gone@example.com' });
     expect(rv.status).toBe(403);
     expect((await rv.json()).auth).toBe('revoked');
-    const ok = await call('/api/health', { as: 'fine@gmail.com' });
+    const ok = await call('/api/health', { as: 'fine@example.com' });
     expect(ok.status).toBe(200);
     expect((await ok.json()).user.admin).toBe(false);
   });
 
   it('a user revoked in D1 is stopped at once, with a token that is still valid', async () => {
-    await addUser('later@gmail.com', 'active');
-    const tok = await jwt('later@gmail.com');
+    await addUser('later@example.com', 'active');
+    const tok = await jwt('later@example.com');
     expect((await call('/api/items', { token: tok })).status).toBe(200);
-    await env.DB.prepare("UPDATE users SET status='revoked' WHERE email=?").bind('later@gmail.com').run();
+    await env.DB.prepare("UPDATE users SET status='revoked' WHERE email=?").bind('later@example.com').run();
     expect((await call('/api/items', { token: tok })).status).toBe(403);
   });
 
   it('email case does not matter', async () => {
-    expect((await call('/api/health', { as: 'Emi2Git@Gmail.com' })).status).toBe(200);
+    expect((await call('/api/health', { as: 'Admin@Example.COM' })).status).toBe(200);
   });
 
   it('dev mode is refused on a host that is not localhost', async () => {
@@ -110,9 +110,9 @@ describe('sign-in (Access JWT + users allowlist)', () => {
   });
 
   it('a non-admin cannot open admin pages or the usage API', async () => {
-    await addUser('kid@gmail.com');
-    expect((await call('/admin', { as: 'kid@gmail.com' })).status).toBe(403);
-    expect((await call('/api/admin/usage', { as: 'kid@gmail.com' })).status).toBe(403);
+    await addUser('kid@example.com');
+    expect((await call('/admin', { as: 'kid@example.com' })).status).toBe(403);
+    expect((await call('/api/admin/usage', { as: 'kid@example.com' })).status).toBe(403);
     expect((await call('/admin', {})).status).toBe(200);
   });
 });

@@ -86,6 +86,17 @@ def test_transcribe_audio_upload(fake, helper_env):
     assert j['result']['scores'][0]['sourceUrl'] == ''
 
 
+def test_transcribe_upload_without_sha256(fake, helper_env):
+    """The Worker does not hash an audio upload (sha256 ''): size only. Pages and scores still need their sha256."""
+    data = b'\x00\x00\x00\x18ftypM4A fake audio'
+    fake.put_r2('jobs/x/in/upload.m4a', data)
+    jid = fake.add_job('transcribe', {'outputs': ['original']}, inputs=[{'name': 'upload.m4a', 'key': 'jobs/x/in/upload.m4a', 'size': len(data), 'sha256': ''}])
+    assert run_helper(helper_env).returncode == 0
+    assert fake.jobs[jid]['status'] == 'done', fake.jobs[jid]['error']
+    with pytest.raises(helper.BadJob): helper.check_inputs('omr', [{'name': 'p.png', 'key': 'k/p.png', 'size': 9, 'sha256': ''}])
+    with pytest.raises(helper.BadJob): helper.check_inputs('sing', [{'name': 's.musicxml', 'key': 'k/s.musicxml', 'size': 9, 'sha256': ''}])
+
+
 def test_omr_pages(fake, helper_env):
     page = png_bytes()
     jid = fake.add_job('omr', {'sheetTitle': 'Sheet', 'tags': ['Kids']}, files=[('p1.png', page), ('p2.png', page)])

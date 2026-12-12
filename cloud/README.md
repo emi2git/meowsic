@@ -3,8 +3,8 @@
 The Mac's FastAPI + SQLite server, rebuilt as one Cloudflare Worker on the **free plan**:
 Worker (thin storage / API, no heavy work) + **D1** (metadata) + **R2** (files) + **send_email** (alerts to the admin)
 + **Turnstile** (request access) + a **cron** trigger. The web app (`web/`) is unchanged apart from three small edits:
-it talks to the same `/api` paths and gets the same JSON. AI jobs stay on the Mac (helper: branch `cloudflare-mac`);
-score editing runs in the browser (Pyodide engine: branch `cloudflare-engine`).
+it talks to the same `/api` paths and gets the same JSON. AI jobs stay on the Mac (`mac/helper.py`);
+score editing runs in the browser (Pyodide engine). The Mac side (`mac/`: helper, exporter, backup) is merged here.
 
 User steps (accounts, resources, secrets): **[SETUP.md](SETUP.md)**. Nothing here is deployed yet.
 
@@ -47,7 +47,8 @@ and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a 
 - **Sign-in, two locks**: Access stops strangers; the Worker verifies the Access JWT itself (RS256 against
   `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached 10 min, refetched once on an unknown `kid`;
   `aud` = the app's AUD tag, `iss` = the team URL, `exp` / `nbf` ± 60 s) and requires an `active` row in D1 `users`.
-  Revoking in D1 works at once. Admin = `role='admin'` (seeded: admin@example.com).
+  Revoking in D1 works at once. Admin = `role='admin'`; the owner's row is added at setup (SETUP.md 2.5), and `OWNER_EMAIL` /
+  `ADMIN_EMAIL` are wrangler secrets: no address is in the repo (public), and the Worker answers 503 until both are set.
 - **Dev keys** only when `ENVIRONMENT="dev"` (only in `[env.dev]`) **and** the host is localhost / 127.0.0.1;
   dev config on any other host refuses everything. Turnstile test secrets pass only in dev.
 - **Request access** is the only open path: Turnstile checked server-side, 5 / IP / hour + 30 / day overall, 4 KB body
@@ -128,9 +129,12 @@ As in the Build plan contract, plus details the contract left open:
   proof for later calls: send `X-Lease-Id: <lease>` and a stale holder gets 409.
 - Params the helper reads (M-MAC `mac/README.md`): all kinds `outputs`; transcribe `url` | upload, `artist`, `tags`;
   omr `sheetTitle`, `artist`, `tags`; sing `voice`, `octave`, `bpm`, `scoreTitle`; version `sourceVersion`, `key`,
-  `bpm`, `sourceUrl`, `artist`, `tags`. (The helper does not take `lyrics` jobs yet: they stay queued.)
-- Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version, lyrics),
-  `page-<n>.<ext>` (omr: the sheet; lyrics: the words sheet), `upload.<ext>` (audio upload; `params.upload`).
+  `bpm`, `sourceUrl`, `artist`, `tags`. **Lyrics jobs are Mac only**: `POST /api/jobs {kind: 'lyrics'}` and a retry of an
+  old lyrics job answer `501 {macOnly: true}` (the helper has no lyrics runner path; the Mac's runner makes a new score
+  version, not an in-place change), so nothing waits in the queue for a helper that never claims it.
+- Inputs (`GET /api/mac/files/<key>`, key segments URL-encoded): `score.musicxml` (sing, version),
+  `page-<n>.<ext>` (omr: the sheet), `upload.<ext>` (audio upload; `params.upload`; its `sha256` is `''`: the Worker does
+  not hash up to 80 MB on the free plan, the helper checks the size).
   Transcribe links come as `params.url` (YouTube / Facebook only).
 - Heartbeat `{progress 0..1, message, stage?}` → 409 `{cancelled: true}` when the user cancelled, `{lost: true}` when
   the lease is gone.
@@ -140,21 +144,19 @@ As in the Build plan contract, plus details the contract left open:
   |---|---|---|
   | transcribe, version | `<version>.musicxml`, `.mid`, `.pdf` (version ∈ original, vocal, lead, duet, accomp, clear, pro, easy) | MusicXML ≤ 10 MB with `<score-partwise`; MIDI ≤ 2 MB `MThd`; PDF ≤ 30 MB `%PDF-` |
   | omr | the same + `<version>.check.json`, `<version>.check-p<N>.jpg` (Check bars data, ≤ 15 MB JPEG) | same |
-  | lyrics | `score.musicxml` | same |
   | sing | `vocal.m4a` (≤ 60 MB, `ftyp`), `vocal.wav` (≤ 95 MB, RIFF/WAVE) | |
   | tags, organize | `result.json` (≤ 1 MB, valid JSON) | |
 - `done {result}`: transcribe / omr / version → M-MAC's shape `result.scores = [{version, title, artist, album, tags,
   key, bpm, staves, source, sourceUrl, files: {musicxml, midi?, pdf?, check?, checkPages?}}]` (file names of uploaded
   results); one new score item each (one song group; files copied to `items/<id>/<id>.musicxml|.mid|.pdf`, check data
   keeps its names). Without `scores`: one score per uploaded `<version>.musicxml`. The job's `result` = the new ids.
-  sing: `result.vocal = {files: {m4a, wav?}, bpm}`. lyrics → replaces the score's MusicXML (history copy
-  + Undo; 423 while Edit notes is open: retry later). sing → `vocalAudio` (+ `result.bpm` as `vocalBpm`).
+  sing: `result.vocal = {files: {m4a, wav?}, bpm}` → `vocalAudio` (+ `result.bpm` as `vocalBpm`).
   tags / organize → `result.json` (or `result`) stored as the job result.
 - `failed {error}` (≤ 500 chars) → job failed + a Failed jobs row (retry from the app).
 - Backup scope: `GET /api/mac/backup/tables` → `{tables: [{name, sql, rows}], indexes: [sql]}`, `…/table/<name>?after=<rowid>&limit=500` (≤ 1000, `{rows, next}`;
   rows carry `_rowid`), `…/r2?cursor=&prefix=` (1000 per page), `…/r2/<key>`.
 
-## Data mapping (Mac → Cloudflare; the exporter is M-MAC's job)
+## Data mapping (Mac → Cloudflare; `mac/export_to_cloud.py`, onto `cloud/migrations` by default)
 | Mac (`~/Documents/Meowsic`) | Cloudflare |
 |---|---|
 | `meowsic.db` tables in `server/schema.sql` (item, sheet, sheet_page, chord_chart, score, tag, item_tag, annotation, play_session, job, activity, setting, edit_session and the Clean up tables) | D1, **same table and column names** (copy rows 1:1; keep `tag` rows in rowid order: it is the tag order) |
@@ -163,7 +165,7 @@ As in the Build plan contract, plus details the contract left open:
 | `items/<folder>/.history/*` | not copied (Undo history starts fresh; history copies live in R2 `history/<id>/…` for 24 h) |
 | `drafts/<item>/draft-<session>.json` (+ `.musicxml`) | D1 `edit_draft` + R2 `drafts/<item>/<session>.musicxml` (optional: drafts are short-lived) |
 | `work/` (job folders), `backups/`, `history/`, `certs/`, `Meowsic.store*` | not copied |
-| job table: queued / running rows | copy as `failed` or leave out (the Mac helper starts fresh) |
+| job table: queued / running rows | exported as `failed` (+ a log line; the Mac helper starts fresh) |
 | — | new in D1: `users`, `devices`, `visits`, `access_requests`, `rate`, `email_log`, `item_file` (fill one row per R2 object: item_id, name, key, size, type, sha256), `job_input`, `job_output`, `cloud_meta` |
 | — | R2 `cache/` (rebuilt), `jobs/<id>/in|out/…` (job files, removed 3–10 days after the job ends), `thumbs/<id>/<n>.jpg` (optional small page copies) |
 
@@ -174,15 +176,26 @@ key='gen'` (or any write) so the cached list is rebuilt.
 ```sh
 cd cloud
 npm install                 # dev dependencies only (wrangler, vitest, @cloudflare/vitest-pool-workers, puppeteer-core)
-npm test && npm run e2e     # unit tests (workerd), then headless Chrome against wrangler dev
+npm test && npm run e2e     # public-repo scan + unit tests (workerd), then headless Chrome against wrangler dev
+npm run e2e:full            # the whole move on this Mac (below)
 ```
-- `npm test`: 8 files, ~80 tests in workerd with local D1 / R2 (a fresh RSA key per run signs test JWTs).
+- `npm test`: `scripts/scan-public.mjs` (the repo is public: no personal emails, ids, hashes, keys in tracked files;
+  exceptions in `scripts/scan-public.allow`), then 9 files, ~90 tests in workerd with local D1 / R2 (a fresh RSA key and
+  fresh helper / backup tokens per run; owner `admin@example.com`).
 - `npm run e2e`: applies the migrations to a temp folder, starts `wrangler dev --env dev --local` on a free port,
   drives headless Chrome (`/Applications/Google Chrome.app`), then kills the server and deletes the temp data.
   `SHOTS=<dir>` keeps screenshots.
+- `npm run e2e:full` (`e2e/full.mjs`, ~3 min): a library made by the Mac server (`scripts/dev-server`, temp data,
+  synthetic songs) → `mac/export_to_cloud.py` → `wrangler d1 execute --local` + `r2 object put --local` → `wrangler dev`
+  on that state → Chrome: the songs are listed, a score and a sheet open → jobs from the app's API run by
+  `mac/helper.py --once` with stub engines (transcribe by link and by upload, omr, sing → done, results open; a
+  non-allowed link refused by the Worker and, slipped into the queue, by the helper; lyrics → 501) → `mac/backup_cloud.py
+  backup` → `restore` into a fresh local D1 → every table's rows + digest equal (`e2e/d1compare.py`). Fresh tokens per
+  run, only their SHA-256 in the `--env-file`. `KEEP=1` keeps the temp folder.
 - By hand: `npm run dev` (`wrangler dev --env dev --local`, data in `.wrangler/state`; first
   `npx wrangler d1 migrations apply DB --local --env dev`). Sign in by setting a `CF_Authorization` cookie with a JWT
-  signed by a key whose public JWK set you pass as `DEV_JWKS` (`--env-file`); see `e2e/run.mjs`.
+  signed by a key whose public JWK set you pass as `DEV_JWKS` in `.dev.vars` (git-ignored), with `OWNER_EMAIL` /
+  `ADMIN_EMAIL` (example.com) and the helper token hashes; see `e2e/lib.mjs devVars` and `freshD1` (the owner row).
 - Never `wrangler deploy --env dev`: the dev config has the test keys.
 
 ## Not done yet / known gaps

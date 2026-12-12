@@ -2,11 +2,13 @@
 // failed job. Jobs only wait here: the Mac helper (mac.js, /api/mac/*) claims and runs them.
 import { HttpError, json, now, readJson, uid, LIMITS, MB } from './http.js';
 import { mustItem } from './library.js';
-import { checkLock, EDIT_HEADER } from './editsafe.js';
 import { itemKey } from './scores.js';
 
 export const JOB_KINDS = ['transcribe', 'version', 'tags', 'omr', 'lyrics', 'sing', 'organize'];
-const USER_KINDS = ['transcribe', 'omr', 'lyrics', 'sing', 'version'];
+const USER_KINDS = ['transcribe', 'omr', 'sing', 'version'];
+// 'lyrics' (words from a sheet put under a score) stays on the Mac: the helper does not run it (mac/README.md), so the
+// cloud refuses it at once instead of queueing a job nobody claims.
+export const LYRICS_MAC_ONLY = 'Words from a sheet (a lyrics job) need the Mac for now: it is not in the cloud version yet.';
 const PARAMS = ['url', 'fromItemId', 'sheetId', 'artist', 'tags', 'key', 'voice', 'octave'];
 const YOUTUBE = ['youtube.com', 'youtu.be', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'];
 const FACEBOOK = ['facebook.com', 'fb.watch', 'm.facebook.com', 'fb.com', 'web.facebook.com'];
@@ -75,6 +77,7 @@ export async function insertJob(env, { kind, title, source = '', outputs = [], p
 export async function createJob(request, env) {
   const body = await readJson(request);
   const kind = body.kind || (body.gen ? 'version' : 'transcribe');
+  if (kind === 'lyrics') throw new HttpError(501, LYRICS_MAC_ONLY, { macOnly: true, feature: 'Lyrics from a sheet' });
   if (!USER_KINDS.includes(kind)) throw new HttpError(400, `kind must be one of ${USER_KINDS.join(', ')}`);
   const params = {};
   for (const k of PARAMS) if (body[k] !== undefined && body[k] !== null && body[k] !== '') params[k] = body[k];
@@ -91,11 +94,6 @@ export async function createJob(request, env) {
     const s = await sheetInputs(env, params.fromItemId);
     inputs = s.inputs; title ||= s.it.title;
     params.sheetTitle = s.it.title; params.artist ??= s.it.artist || ''; params.tags ??= s.it.tags || [];
-  } else if (kind === 'lyrics') {
-    if (!params.fromItemId || !params.sheetId) throw new HttpError(400, 'fromItemId (the score) and sheetId (the sheet with the words) are required');
-    await checkLock(env, params.fromItemId, request.headers.get(EDIT_HEADER));
-    const a = await scoreInput(env, params.fromItemId), b = await sheetInputs(env, params.sheetId);
-    inputs = [...a.inputs, ...b.inputs]; title ||= a.it.title;
   } else { // sing, version
     if (!params.fromItemId) throw new HttpError(400, 'fromItemId is required');
     const a = await scoreInput(env, params.fromItemId);
@@ -174,6 +172,7 @@ export async function retryFailure(env, fid) {
   if (!h || h.kind !== 'job') throw new HttpError(409, 'This one can’t be retried from here — add it again');
   if (f.retry_job && (await env.DB.prepare("SELECT 1 FROM job WHERE id=? AND status IN ('queued','running')").bind(f.retry_job).first())) throw new HttpError(409, 'The retry is still running');
   const j = await getJobRow(env, h.jobId);
+  if (!USER_KINDS.includes(j.kind)) throw new HttpError(501, j.kind === 'lyrics' ? LYRICS_MAC_ONLY : 'This kind of job runs on the Mac only', { macOnly: true, feature: j.kind });
   const inputs = (await env.DB.prepare('SELECT name, key, size, sha256 FROM job_input WHERE job_id=?').bind(j.id).all()).results;
   for (const i of inputs) if (!(await env.FILES.head(i.key))) throw new HttpError(410, 'A file it needs is gone — add it again');
   const job = await insertJob(env, { kind: j.kind, title: j.title, source: j.source, outputs: parse(j.outputs, []), params: parse(j.params, {}), inputs });

@@ -23,20 +23,20 @@ describe('hardening', () => {
   });
 
   it('(2) the overall daily request-access cap only counts requests that passed Turnstile', async () => {
-    for (let i = 0; i < 40; i++) await call('/api/request-access', { as: null, ip: `192.0.2.${i}`, body: { email: `n${i}@gmail.com`, turnstile: '' } });
+    for (let i = 0; i < 40; i++) await call('/api/request-access', { as: null, ip: `192.0.2.${i}`, body: { email: `n${i}@example.com`, turnstile: '' } });
     const n = await env.DB.prepare("SELECT COALESCE(SUM(n),0) AS n FROM rate WHERE key LIKE 'ra:all:%'").first();
     expect(n.n).toBe(0);
-    const ok = await call('/api/request-access', { as: null, ip: '192.0.2.200', body: { email: 'real@gmail.com', turnstile: 'XXXX.DUMMY.TOKEN' } });
+    const ok = await call('/api/request-access', { as: null, ip: '192.0.2.200', body: { email: 'real@example.com', turnstile: 'XXXX.DUMMY.TOKEN' } });
     expect(ok.status).toBe(200);
   });
 
   it('(3) the owner can never be revoked, nor the owner\'s devices by another admin', async () => {
-    await env.DB.prepare("INSERT OR REPLACE INTO users(email, role, status, created_at) VALUES ('second-admin@gmail.com','admin','active',1)").run();
+    await env.DB.prepare("INSERT OR REPLACE INTO users(email, role, status, created_at) VALUES ('second-admin@example.com','admin','active',1)").run();
     const form = (o) => new URLSearchParams(o).toString();
-    const r = await call('/admin/users', { as: 'second-admin@gmail.com', body: form({ email: ADMIN, action: 'revoke' }), headers: { Origin: 'http://localhost', 'content-type': 'application/x-www-form-urlencoded' } });
+    const r = await call('/admin/users', { as: 'second-admin@example.com', body: form({ email: ADMIN, action: 'revoke' }), headers: { Origin: 'http://localhost', 'content-type': 'application/x-www-form-urlencoded' } });
     expect(r.status).toBe(403);
     await call('/api/health', { device: DEV(77) });
-    const d = await call('/admin/devices', { as: 'second-admin@gmail.com', body: form({ email: ADMIN, id: DEV(77), action: 'revoke' }), headers: { Origin: 'http://localhost', 'content-type': 'application/x-www-form-urlencoded' } });
+    const d = await call('/admin/devices', { as: 'second-admin@example.com', body: form({ email: ADMIN, id: DEV(77), action: 'revoke' }), headers: { Origin: 'http://localhost', 'content-type': 'application/x-www-form-urlencoded' } });
     expect(d.status).toBe(403);
     expect((await env.DB.prepare('SELECT status FROM users WHERE email=?').bind(ADMIN).first()).status).toBe('active');
     expect((await call('/api/health', { device: DEV(77) })).status).toBe(200);
@@ -45,7 +45,7 @@ describe('hardening', () => {
 
   it('(4) Turnstile: a token solved for another host is refused', async () => {
     const real = { ...env, ENVIRONMENT: 'production', TURNSTILE_SECRET: 'real-secret', PUBLIC_ORIGIN: 'https://meowsic.example.com' };
-    const req = () => new Request('https://meowsic.example.com/api/request-access', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.150' }, body: JSON.stringify({ email: 'h@gmail.com', turnstile: 'tok' }) });
+    const req = () => new Request('https://meowsic.example.com/api/request-access', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.150' }, body: JSON.stringify({ email: 'h@example.com', turnstile: 'tok' }) });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ success: true, hostname: 'evil.example.net' }));
     expect((await postRequestAccess(req(), real)).status).toBe(400);
     globalThis.fetch.mockResolvedValue(Response.json({ success: true, hostname: 'meowsic.example.com' }));
@@ -54,8 +54,8 @@ describe('hardening', () => {
 
   it('(5) URLs in the requester\'s note are neutralised in the admin mail', async () => {
     expect(defang('see https://evil.example.com/x and www.bad.io')).not.toMatch(/https:\/\/|evil\.example|www\.bad/);
-    await call('/api/request-access', { as: null, ip: '192.0.2.201', body: { email: 'linky@gmail.com', note: 'go to https://phish.example.com/login now', turnstile: 'XXXX.DUMMY.TOKEN' } });
-    const m = await env.DB.prepare("SELECT body FROM email_log WHERE subject LIKE '%linky@gmail.com%'").first();
+    await call('/api/request-access', { as: null, ip: '192.0.2.201', body: { email: 'linky@example.com', note: 'go to https://phish.example.com/login now', turnstile: 'XXXX.DUMMY.TOKEN' } });
+    const m = await env.DB.prepare("SELECT body FROM email_log WHERE subject LIKE '%linky@example.com%'").first();
     expect(m.body).not.toContain('https://phish');
     expect(m.body).not.toContain('phish.example.com');
     expect(await (await call('/admin/mail')).text()).not.toMatch(/<a href="[^"]*phish/);
@@ -68,17 +68,24 @@ describe('hardening', () => {
     expect((await worker.fetch(new Request('https://other.example.net/request-access'), prod, ctx)).status).toBe(421);
     expect((await worker.fetch(new Request('https://meowsic.example.com/request-access'), prod, ctx)).status).toBe(200);
     expect((await worker.fetch(new Request('https://meowsic.example.com/request-access'), { ...prod, PUBLIC_ORIGIN: '' }, ctx)).status).toBe(503);
+    // no owner / admin email (secrets; never a default in code): everything refused, the open page too
+    for (const k of ['OWNER_EMAIL', 'ADMIN_EMAIL']) {
+      const r = await worker.fetch(new Request('https://meowsic.example.com/request-access'), { ...prod, [k]: undefined }, ctx);
+      expect(r.status).toBe(503);
+      expect((await r.json()).detail).toMatch(/OWNER_EMAIL/);
+      expect((await worker.fetch(new Request('http://localhost/api/health'), { ...env, [k]: '' }, ctx)).status).toBe(503);
+    }
   });
 
   it('(7) per-user daily caps on writes and uploaded bytes', async () => {
-    await addUser('busy@gmail.com');
+    await addUser('busy@example.com');
     const day = Math.floor(Date.now() / 86400_000) * 86400_000;
-    await env.DB.prepare('INSERT OR REPLACE INTO rate(key, n, until) VALUES (?, ?, ?)').bind(`w:busy@gmail.com:n:${day}`, WRITE_CAPS.writes, day + 86400_000).run();
-    expect((await call('/api/plays', { as: 'busy@gmail.com', body: { itemId: 'x', seconds: 1 } })).status).toBe(429);
-    expect((await call('/api/health', { as: 'busy@gmail.com' })).status).toBe(200); // reads still work
-    await addUser('big@gmail.com');
-    await env.DB.prepare('INSERT OR REPLACE INTO rate(key, n, until) VALUES (?, ?, ?)').bind(`w:big@gmail.com:b:${day}`, WRITE_CAPS.bytes - 10, day + 86400_000).run();
-    const r = await call('/api/settings', { as: 'big@gmail.com', method: 'PUT', body: JSON.stringify({ a: 'x'.repeat(100) }), headers: { 'content-type': 'application/json', 'content-length': '110' } });
+    await env.DB.prepare('INSERT OR REPLACE INTO rate(key, n, until) VALUES (?, ?, ?)').bind(`w:busy@example.com:n:${day}`, WRITE_CAPS.writes, day + 86400_000).run();
+    expect((await call('/api/plays', { as: 'busy@example.com', body: { itemId: 'x', seconds: 1 } })).status).toBe(429);
+    expect((await call('/api/health', { as: 'busy@example.com' })).status).toBe(200); // reads still work
+    await addUser('big@example.com');
+    await env.DB.prepare('INSERT OR REPLACE INTO rate(key, n, until) VALUES (?, ?, ?)').bind(`w:big@example.com:b:${day}`, WRITE_CAPS.bytes - 10, day + 86400_000).run();
+    const r = await call('/api/settings', { as: 'big@example.com', method: 'PUT', body: JSON.stringify({ a: 'x'.repeat(100) }), headers: { 'content-type': 'application/json', 'content-length': '110' } });
     expect(r.status).toBe(429);
     expect((await call('/api/settings', { method: 'PUT', body: { a: 1 } })).status).toBeLessThan(400); // others unaffected
   });

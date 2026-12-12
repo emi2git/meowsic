@@ -15,7 +15,7 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
 | `tests/` | pytest with a fake Worker (`fake_cloud.py`, local HTTP on a free port) and stub engines (`stub_engines/`). |
 
 ## Tests
-- `mac/test` (≈ 1 min; 43 tests). `mac/test -k backup` for some. Temp folders only, removed afterwards.
+- `mac/test` (≈ 1 min; 46 tests). The real thing against `wrangler dev`: `cd cloud && npm run e2e:full`. `mac/test -k backup` for some. Temp folders only, removed afterwards.
 - The real runners.py code runs with stub engines (fake `driver.py`, `omr.py`, `sing.py`; nothing downloaded); the
   `version` job runs real music21. The exporter is tested on a library made by the real server (`scripts/meowsic_dev`,
   temp data, synthetic songs). Local D1 restore and local R2 upload use wrangler 4 from the npx cache (or `$WRANGLER`):
@@ -38,6 +38,9 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
   as on the Mac today).
 
 ## Contract details M-MAC uses (beyond the build plan; M-CF please match or tell M-MAC)
+- Lyrics jobs: not taken by the helper; the Worker refuses them in the cloud (501 macOnly).
+- Audio uploads: the Worker sends `sha256: ''` for `upload.<ext>` (no hashing of up to 80 MB on the free plan); the
+  helper then checks the size only. Every other input must carry its sha256.
 - Claim answer `job`: `{id, kind, title, params, inputs: [{name, key, size, sha256}]}`; `id` matches `[A-Za-z0-9_-]{1,64}`.
   Kinds asked for: `transcribe`, `omr`, `sing`, `version` (settings `kinds`).
 - Inputs and params per kind:
@@ -58,10 +61,11 @@ User steps (Keychain, launchd, Synology): [`SETUP.md`](SETUP.md).
   The backup checks the row count per table against `rows` and each object's md5 against a 32-hex `etag`.
 
 ## Migration (cutover) in short
-`export_to_cloud.py export --data <copy> --out <dir> --cloud-schema cloud/migrations/*.sql` writes
+`export_to_cloud.py export --data <copy> --out <dir>` (maps onto `cloud/migrations/*.sql`; `--mac-schema` keeps the
+Mac's own tables) writes
 `d1/data-NNN.sql` (one INSERT per row, foreign-key order, no BEGIN/COMMIT, statements > 100 KB listed in `report.json`
 `oversize`), `d1/tables/*.json`, `d1/mac-schema.sql`, `r2-manifest.json`, `report.json`; it then loads everything into a
 fresh SQLite with the cloud schema and checks rows + a digest per table (`verify.ok`). With M-CF's schema it also fills
 `item_file`. Left out: `edit_session`, `page_scan`, `organize_scan` (local state) and tables the cloud schema lacks
-(today `info_mark`, `photo_check`, `photo_handled`; listed in `notes`). `wrangler r2 object put` sets the content type
+(listed in `notes`). Queued / running jobs are exported as failed. `wrangler r2 object put` sets the content type
 but no custom metadata (M-CF's own uploads also set `customMetadata.sha256`; `item_file.sha256` has it).

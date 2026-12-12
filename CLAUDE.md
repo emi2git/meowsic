@@ -57,13 +57,26 @@ Views (`web/js/views/`):
 - **UI preview**: `scripts/dev-server --preview` (= `python3 serve.py <port>`), then open `/?preview=1`. It needs no server: the sample library lives in the browser (store mode `mock`), and `/api/health` says `{ok: false, mock: true}`. Without `?preview` it is an empty offline app.
 - **First setup in a new worktree**: symlink the ignored folders from the live checkout: `server/.venv`, `tests/e2e/node_modules`, `omr/.venv`, `transcribe/.venv`.
 
-## Cloudflare version (`cloud/`, branch `cloudflare`, not live)
+## Cloudflare version (`cloud/` + `mac/`, branch `cloudflare`, not live)
 - The same `/api` as one Cloudflare Worker (free plan) + D1 + R2, with Access (Google) sign-in, a D1 users allowlist,
   request access, a usage dashboard (`/admin`) and new-device alerts. The web app uses it in its normal server mode
-  (`store.cloud` when health says `{cloud: true}`). AI jobs stay on the Mac (`/api/mac/*`, helper on branch
-  `cloudflare-mac`); score editing runs in the browser (branch `cloudflare-engine`).
-- Read `cloud/README.md` (architecture, endpoint table, data mapping, Mac helper contract) and `cloud/SETUP.md` (every
-  step the user does: Cloudflare / Google accounts, resources, secrets). Tests: `cd cloud && npm test && npm run e2e`.
+  (`store.cloud` when health says `{cloud: true}`); score editing runs in the browser (Pyodide engine, merged from
+  `cloudflare-engine`). AI jobs stay on the Mac (merged from `cloudflare-mac`): `mac/helper.py` polls `/api/mac/*`
+  (outbound only), runs the existing runners through `mac/run_job.py` in a temp library, uploads results under fixed
+  names. Lyrics jobs are Mac only: the Worker refuses them (501 macOnly). Every job input is hostile (allowed link
+  hosts, size / type / sha256 checks, argv only, timeouts).
+- `mac/export_to_cloud.py`: a COPY of the data folder → D1 SQL (mapped onto `cloud/migrations` by default) + R2
+  manifest; queued / running jobs go over as failed. `mac/backup_cloud.py`: D1 + R2 → Synology, `verify`, `restore`
+  (new SQLite or LOCAL D1 only). Credentials only in the Keychain; settings `~/Library/Application Support/Meowsic/mac-cloud.json`.
+- Read `cloud/README.md` (architecture, endpoints, data mapping, Mac helper contract), `cloud/SETUP.md` (the user's
+  steps), `mac/README.md`, `mac/SETUP.md`.
+- Tests: `cd cloud && npm test` (public-repo scan + workerd unit tests), `npm run e2e` (Chrome vs `wrangler dev`),
+  `npm run e2e:full` (Mac library → exporter → local D1 / R2 → app in Chrome → jobs via `mac/helper.py --once` with stub
+  engines → backup → restore → digests equal; ~3 min), `mac/test`.
+- **The GitHub repo is public.** No email address (only example.com / example.org), account / database / bucket ids, AUD
+  tags, token hashes or keys in tracked files: the owner email is a wrangler secret, local values stay in `.dev.vars`
+  (made by the test runners). `node cloud/scripts/scan-public.mjs` checks the tracked tree (part of `npm test`); run it
+  before every push. Reviewed exceptions: `cloud/scripts/scan-public.allow`.
 - Never deploy, create Cloudflare resources or upload library content without the user; only `wrangler dev --local`.
 
 ## Remote access (Tailscale)
@@ -102,11 +115,6 @@ Views (`web/js/views/`):
 - Both: launchd runs the **origin/v2 copy** (`git show origin/v2:scripts/…`), so a script change works without a deploy; a lock (`~/Library/Application Support/Meowsic/.daily-{fix,deploy}.lock`) stops overlaps; report sections are appended to `~/Library/Logs/Meowsic/daily-fix/YYYY-MM-DD.md` (`~/Documents/Meowsic/daily-fix` is a link to it); a macOS notification at the end; logs `~/Library/Logs/meowsic-daily-{fix,deploy}.log`. `--dry-run` (and `--hold N` to test the lock) changes nothing; the file `~/Library/Application Support/Meowsic/daily-{fix,deploy}.dry-run` makes every run (launchd too, e.g. `launchctl kickstart`) a dry run, which also logs which `~/Documents` reads work from there. `git fetch` retries 5 times (DNS after wake).
 - **Never in `~/Documents` (macOS privacy, TCC):** launchd jobs can't read it (2026-11-30..12-04 every run failed: "cannot read meowsic.db (authorization denied)", and "server DOWN" was only the CA unreadable). Both jobs use only HTTPS to the live server, `~/Library/Logs`, `~/Library/Application Support/Meowsic` (lock, dry-run switch, `meowsic-ca.pem`, copied there by the server at start: `livestate.mirror_ca`) and the repo. Scripts find the CA via `$MEOWSIC_CA`, that copy, then `~/Documents/Meowsic/certs`.
 - Plists: `scripts/launchd/*.plist`, installed in `~/Library/LaunchAgents/` with `launchctl bootstrap gui/$(id -u) <plist>`; off: `launchctl bootout gui/$(id -u)/com.emi.meowsic-daily-fix` (or `-deploy`); check: `launchctl print gui/$(id -u)/com.emi.meowsic-daily-fix`.
-
-## Cloudflare move: the Mac side (`mac/`, branch cloudflare-mac; not installed yet)
-- Meowsic is moving to Cloudflare (Worker + D1 + R2: `cloud/`, branch `cloudflare`). AI jobs stay on this Mac: `mac/helper.py` polls the Worker (`POST /api/mac/jobs/claim`, outbound only), runs the existing runners through `mac/run_job.py` in a temp library (never `~/Documents/Meowsic`), heartbeats, uploads results under fixed names, reports done / failed. Every job input is treated as hostile (allowed link hosts, size / type / sha256 checks, argv only, timeouts).
-- `mac/export_to_cloud.py`: a COPY of the data folder → D1 SQL / JSON + R2 manifest (`items/<item id>/<file>`); refuses the live folder; the uploader is a dry run unless `--apply`. `mac/backup_cloud.py`: nightly D1 + changed R2 objects → Synology folder, `verify`, `restore` (new SQLite or LOCAL D1 only). Mapping rules: `mac/cloud_schema.py`.
-- Credentials only in the Keychain (`meowsic-mac-helper`, `meowsic-mac-backup`, `meowsic-cf-access`); settings `~/Library/Application Support/Meowsic/mac-cloud.json`; logs `~/Library/Logs/Meowsic/{helper,backup}.log` (no titles / lyrics). launchd templates in `mac/launchd/`. User steps: `mac/SETUP.md`; details + contract notes: `mac/README.md`. Tests: `mac/test`.
 
 ## Data rules
 - Every bulk or data change is logged as an Activities row with an Undo that works for 24 h (`undolog.record_undo`). Files are copied into `items/<id>/.history/` (or `history/` for bulk logs) before they change.

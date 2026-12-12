@@ -101,6 +101,28 @@ def test_export(library, tmp_path):
     assert rr.returncode == 2  # --apply needs --local or --remote
 
 
+def test_export_defaults_to_the_cloud_schema_and_stops_open_jobs(library, tmp_path):
+    """No --cloud-schema: cloud/migrations/*.sql of this checkout; queued / running Mac jobs arrive as failed."""
+    if not ex.default_cloud_schema(): pytest.skip('cloud/migrations is not in this checkout')
+    lib = tmp_path / 'lib'
+    shutil.copytree(library, lib)
+    c = sqlite3.connect(lib / 'meowsic.db')
+    for jid, st in (('job-q', 'queued'), ('job-r', 'running'), ('job-d', 'done')):
+        c.execute("INSERT INTO job(id, kind, title, outputs, status, log, started_at) VALUES (?, 'transcribe', 'T', '[]', ?, '[]', 1)", (jid, st))
+    c.commit(); c.close()
+    out = tmp_path / 'o'
+    r = subprocess.run([str(PY), str(MAC / 'export_to_cloud.py'), 'export', '--data', str(lib), '--out', str(out)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    rep = json.loads((out / 'report.json').read_text())
+    assert rep['verify']['ok'] and 'item_file' in rep['tables'] and rep['tables']['item_file']['rows'] == rep['files']['count']
+    jobs = {j['id']: j for j in json.loads((out / 'd1' / 'tables' / 'job.json').read_text())}
+    assert [jobs[k]['status'] for k in ('job-q', 'job-r', 'job-d')] == ['failed', 'failed', 'done']
+    assert jobs['job-q']['done_at'] and 'move to the cloud' in json.loads(jobs['job-q']['log'])[-1]['msg']
+    assert any('2 queued / running' in n for n in rep['notes'])
+    m = ex.export(library, tmp_path / 'mac', None)  # the Mac's own schema: no item_file
+    assert m['verify']['ok'] and 'item_file' not in m['tables']
+
+
 def test_export_with_a_cloud_schema(library, tmp_path):
     schema = tmp_path / '0001_init.sql'  # a cloud schema without play_session and without item.legacy_ref
     text = cs.MAC_SCHEMA.read_text().replace('  legacy_ref  TEXT,', '')
@@ -113,8 +135,9 @@ def test_export_with_a_cloud_schema(library, tmp_path):
 
 
 def load_fake(fake, out: Path, library: Path):
-    """The fake Worker's D1 + R2 = the export (what the cutover makes)."""
-    fake.d1.executescript((out / 'd1' / 'mac-schema.sql').read_text())
+    """The fake Worker's D1 + R2 = the export (what the cutover makes): the real D1 schema, then the rows."""
+    for f in ex.default_cloud_schema() or [out / 'd1' / 'mac-schema.sql']:
+        fake.d1.executescript(Path(f).read_text())
     rep = json.loads((out / 'report.json').read_text())
     for f in rep['sqlFiles']: fake.d1.executescript((out / f).read_text())
     fake.d1.commit()

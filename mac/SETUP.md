@@ -62,8 +62,8 @@ launchctl print gui/$(id -u)/com.emi.meowsic-mac-helper | grep -E 'state|last ex
 ```sh
 cp -c -R ~/Documents/Meowsic /tmp/meowsic-copy          # quit / stop using the app first; APFS clone, instant
 cd ~/git/apps/meowsic
-server/.venv/bin/python mac/export_to_cloud.py export --data /tmp/meowsic-copy --out /tmp/meowsic-export \
-    --cloud-schema cloud/migrations/*.sql                # must print "verify": {"ok": true}; read report.json notes / oversize
+server/.venv/bin/python mac/export_to_cloud.py export --data /tmp/meowsic-copy --out /tmp/meowsic-export
+                                                         # (onto cloud/migrations) must print "verify": {"ok": true}; read report.json notes / oversize
 cd cloud && for f in /tmp/meowsic-export/d1/data-*.sql; do npx wrangler d1 execute <db name> --remote --file "$f" || break; done; cd ..
 server/.venv/bin/python mac/export_to_cloud.py upload --out /tmp/meowsic-export --bucket <bucket>                    # dry run: the commands
 server/.venv/bin/python mac/export_to_cloud.py upload --out /tmp/meowsic-export --bucket <bucket> --apply --remote --config cloud/wrangler.toml

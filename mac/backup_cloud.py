@@ -4,7 +4,7 @@
   mac/backup_cloud.py backup  [--dest DIR] [--keep 14]      pull D1 + changed R2 objects, verify, prune old dumps
   mac/backup_cloud.py verify  [--dest DIR]                  re-check the newest dump + every R2 file against the index
   mac/backup_cloud.py restore --dest DIR [--dump DAY] --sqlite OUT.db
-  mac/backup_cloud.py restore --dest DIR [--dump DAY] --d1-local <db name> --config <wrangler.toml> [--persist-to DIR]
+  mac/backup_cloud.py restore --dest DIR [--dump DAY] --d1-local <db name> --config <wrangler.toml> [--env dev] [--persist-to DIR]
       a LOCAL D1 (wrangler / miniflare) only; a restore into the real D1 is a manual step (mac/SETUP.md)
 
 How: the Worker's backup endpoints (contract `/api/mac/backup/*`, token scope `backup`), not `wrangler d1 export`:
@@ -218,7 +218,7 @@ def restore_sql(dump: Path, out: Path) -> tuple[list[Path], dict]:
     return [sp, *cs.write_sql_files(out, 'data', stmts)], counts
 
 
-def restore(dest: Path, day=None, sqlite_out=None, d1_name=None, config=None, persist=None) -> dict:
+def restore(dest: Path, day=None, sqlite_out=None, d1_name=None, config=None, persist=None, wenv=None) -> dict:
     dump = (dest / 'd1' / day) if day else latest_dump(dest)
     with tempfile.TemporaryDirectory(prefix='meowsic-restore-') as td:
         files, counts = restore_sql(dump, Path(td))
@@ -237,7 +237,8 @@ def restore(dest: Path, day=None, sqlite_out=None, d1_name=None, config=None, pe
         elif d1_name:
             if not config: raise Fatal('--d1-local needs --config <wrangler.toml> (a local test config)')
             from export_to_cloud import wrangler_bin
-            base = [*wrangler_bin(), 'd1', 'execute', d1_name, '--local', '--config', str(config)] + (['--persist-to', str(persist)] if persist else [])
+            base = [*wrangler_bin(), 'd1', 'execute', d1_name, '--local', '--config', str(config)] + (['--env', wenv] if wenv else []) \
+                + (['--persist-to', str(persist)] if persist else [])
             env = {**os.environ, 'WRANGLER_SEND_METRICS': 'false', 'CI': '1'}
             for f in files:
                 r = subprocess.run([*base, '--file', str(f), '--yes'], capture_output=True, text=True, env=env, cwd=td)
@@ -258,7 +259,7 @@ def main(argv=None):
     b = sub.add_parser('backup'); b.add_argument('--dest'); b.add_argument('--keep', type=int, default=14); b.add_argument('--url')
     v = sub.add_parser('verify'); v.add_argument('--dest')
     r = sub.add_parser('restore'); r.add_argument('--dest'); r.add_argument('--dump'); r.add_argument('--sqlite')
-    r.add_argument('--d1-local'); r.add_argument('--config'); r.add_argument('--persist-to')
+    r.add_argument('--d1-local'); r.add_argument('--config'); r.add_argument('--persist-to'); r.add_argument('--env', help='wrangler environment of --config (e.g. dev)')
     a = ap.parse_args(argv)
     cmd = a.cmd or 'backup'
     try:
@@ -267,7 +268,7 @@ def main(argv=None):
         elif cmd == 'verify':
             res = verify(dest_dir(a.dest))
         else:
-            res = restore(dest_dir(a.dest), a.dump, a.sqlite, a.d1_local, a.config, a.persist_to)
+            res = restore(dest_dir(a.dest), a.dump, a.sqlite, a.d1_local, a.config, a.persist_to, a.env)
         print(json.dumps(res, indent=1))
         if not res.get('ok'):
             if cmd != 'restore': notify('Meowsic cloud backup', f'{cmd} found a problem: see ~/Library/Logs/Meowsic/backup.log')

@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
-import { call, XML, png } from './helpers.js';
+import { call, XML } from './helpers.js';
 
 const j = async (r) => { const t = await r.text(); try { return JSON.parse(t); } catch { return t; } };
 const newScore = async (title = 'Song') => j(await call('/api/items', { body: { kind: 'score', title, musicxmlText: XML(title, 'C') } }));
@@ -94,16 +94,6 @@ describe('edit sessions: the 423 lock (editsafe semantics)', () => {
     // end (sendBeacon sends text/plain)
     await call(`/api/items/${s.id}/editsession/end`, { body: JSON.stringify({ session: 'sess-two' }), headers: { 'Content-Type': 'text/plain' } });
     expect((await call(`/api/items/${s.id}`, { method: 'PATCH', body: { transpose: 3 } })).status).toBe(200);
-  });
-
-  it('a lyrics job on a locked score → 423', async () => {
-    const s = await newScore('Lyr');
-    const fd = new FormData();
-    fd.append('files', new File([png(901)], 'p.png', { type: 'image/png' }));
-    fd.append('title', 'Words');
-    const sheet = (await j(await call('/api/sheets', { body: fd }))).item;
-    await call(`/api/items/${s.id}/editsession`, { body: { session: 'sess-lyr' } });
-    expect((await call('/api/jobs', { body: { kind: 'lyrics', title: 'Lyr', fromItemId: s.id, sheetId: sheet.id } })).status).toBe(423);
   });
 
   it('drafts: save (also a heartbeat), list, read, delete', async () => {

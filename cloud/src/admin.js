@@ -60,7 +60,7 @@ export async function usersPage(env) {
 <table><tr><th>Email</th><th>Role</th><th>Status</th><th>Approved</th><th></th></tr>
 ${rows.map((r) => `<tr><td>${esc(r.email)}</td><td>${esc(r.role)}</td><td>${esc(r.status)}</td><td>${esc(fmtTime(r.approved_at))}</td>
 <td>${r.role === 'admin' ? '' : `<form method="post" action="/admin/users" class="inline"><input type="hidden" name="email" value="${esc(r.email)}">${r.status === 'active' ? '<button class="danger" name="action" value="revoke">Revoke</button>' : '<button class="ok" name="action" value="activate">Let in</button>'}</form>`}</td></tr>`).join('')}</table>
-<h2>Add someone</h2><form method="post" action="/admin/users"><input type="hidden" name="action" value="add"><p><input name="email" type="email" required placeholder="name@gmail.com"></p><button>Add as active user</button></form>`);
+<h2>Add someone</h2><form method="post" action="/admin/users"><input type="hidden" name="action" value="add"><p><input name="email" type="email" required placeholder="their Gmail address"></p><button>Add as active user</button></form>`);
 }
 
 async function form(request) {
@@ -75,7 +75,7 @@ export async function postRequests(request, env, admin) {
   return Response.redirect(new URL('/admin/requests', request.url).toString(), 303);
 }
 
-const owner = (env) => String(env.OWNER_EMAIL || env.ADMIN_EMAIL || 'admin@example.com').toLowerCase();
+const owner = (env) => String(env.OWNER_EMAIL || '').toLowerCase(); // a secret; preflight refuses everything while it is unset
 
 export async function postUsers(request, env, admin) {
   const f = await form(request);

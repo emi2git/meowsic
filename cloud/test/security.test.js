@@ -31,7 +31,7 @@ describe('security headers', () => {
   });
 
   it('signed-out navigation shows a page pointing to Request access', async () => {
-    const r = await call('/', { as: 'nobody@gmail.com', headers: { Accept: 'text/html' } });
+    const r = await call('/', { as: 'nobody@example.com', headers: { Accept: 'text/html' } });
     expect(r.status).toBe(403);
     expect(await r.text()).toContain('/request-access');
   });

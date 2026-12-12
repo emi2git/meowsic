@@ -1,0 +1,7 @@
+# Reviewed exceptions for scan-public.mjs: <path or glob>	<regex the line must match>. Keep this list short.
+CLAUDE.md	pushed to the emi2git GitHub repo `meowsic`
+README.md	github\.com/emi2git/meowsic/tree/v1
+models.json	"revision": "sha256 [0-9a-f]{64}"
+web/vendor/pyodide/*	.
+tests/e2e/*.mjs	/private/tmp/claude-501/-Users-emi2mac/[0-9a-f-]{36}/scratchpad/
+mac/tests/test_helper.py	https://user:pw@youtube\.com/x

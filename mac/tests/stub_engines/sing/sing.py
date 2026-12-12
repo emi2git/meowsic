@@ -10,6 +10,6 @@ out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
 assert '<score-partwise' in Path(a.xml).read_text()
 print(json.dumps({'stage': 0, 'progress': 0.5, 'msg': 'singing'}), flush=True)
 (out / f'{a.name}.m4a').write_bytes(b'\x00\x00\x00\x18ftypM4A stub audio')
-(out / f'{a.name}.wav').write_bytes(b'RIFF stub wav')
+(out / f'{a.name}.wav').write_bytes(b'RIFF\x24\x00\x00\x00WAVEfmt stub wav')  # RIFF....WAVE: the Worker sniffs it
 print(json.dumps({'done': True, 'm4a': str(out / f'{a.name}.m4a'), 'wav': str(out / f'{a.name}.wav'), 'bpm': a.bpm or 100,
                   'report': {'within50cPct': 99, 'notes': 6, 'notesSilent': 0, 'voice': a.voice or 'zh_target', 'octaveShift': 0}}), flush=True)

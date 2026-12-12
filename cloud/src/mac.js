@@ -23,8 +23,7 @@ import { JOB_KINDS, jobJson, recordFailure } from './jobs.js';
 const SCORE_VERSIONS = ['original', 'vocal', 'lead', 'duet', 'accomp', 'clear', 'pro', 'easy'];
 import { writeItem, getItem, stavesOf, bumpGen } from './library.js';
 import { itemKey, putScoreText } from './scores.js';
-import { checkLock } from './editsafe.js';
-import { recordUndo, logEvent } from './undo.js';
+import { logEvent } from './undo.js';
 import { serveKey } from './files.js';
 
 export const LEASE_S = 300;
@@ -44,7 +43,6 @@ export const RESULTS = {
   transcribe: SCORE_FILES,
   version: SCORE_FILES,
   omr: [...SCORE_FILES, [new RegExp(`^${V}\\.check\\.json$`), 'json'], [new RegExp(`^${V}\\.check-p[0-9]{1,3}\\.jpg$`), 'jpg']],
-  lyrics: [[/^score\.musicxml$/, 'musicxml']],
   sing: [[/^vocal\.m4a$/, 'm4a'], [/^vocal\.wav$/, 'wav']],
   tags: [[/^result\.json$/, 'json']],
   organize: [[/^result\.json$/, 'json']],
@@ -203,23 +201,7 @@ export async function done(request, env, id) {
   const params = JSON.parse(j.params || '{}');
   let saved = null;
   if (['transcribe', 'omr', 'version'].includes(j.kind)) saved = await makeScores(env, j, outs, result);
-  else if (j.kind === 'lyrics') {
-    const o = outs.find((x) => x.name === 'score.musicxml');
-    if (!o) throw new HttpError(400, 'Upload score.musicxml first');
-    await checkLock(env, params.fromItemId, null); // 423: Edit notes is open on it — try again later
-    const it = await getItem(env, params.fromItemId);
-    if (!it) throw new HttpError(409, 'The score is gone');
-    const curKey = itemKey(it.id, it.musicxml);
-    const cur = await env.FILES.get(curKey);
-    const curText = cur ? await cur.text() : '';
-    const before = `history/${it.id}/${now()}-lyrics-${it.musicxml}`;
-    await env.FILES.put(before, curText);
-    const put = await putScoreText(env, it.id, it.musicxml, await outText(env, o.key));
-    await env.DB.prepare('UPDATE item SET updated_at=? WHERE id=?').bind(now(), it.id).run();
-    await recordUndo(env, 'lyrics', { op: 'musicxml', id: it.id, title: it.title, file: it.musicxml, before, beforeSha: await sha256Hex(curText), afterSha: put.sha },
-      `Words added: ${it.title}`, 'Words from the sheet were put under the notes; Undo puts back the score before');
-    saved = [it.id];
-  } else if (j.kind === 'sing') {
+  else if (j.kind === 'sing') {
     const vf = result?.vocal?.files || {};
     const o = outs.find((x) => x.name === (vf.m4a || 'vocal.m4a'));
     if (!o) throw new HttpError(400, 'Upload vocal.m4a first');

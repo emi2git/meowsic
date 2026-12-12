@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Migration exporter: a COPY of a Meowsic data folder -> D1 import files + an R2 upload manifest.
 
-  mac/export_to_cloud.py export --data <copy> --out <dir> [--cloud-schema cloud/migrations/*.sql]
+  mac/export_to_cloud.py export --data <copy> --out <dir>       maps onto cloud/migrations/*.sql (the D1 schema)
+                        [--cloud-schema F.sql …]  other D1 schema files    [--mac-schema]  the Mac's own tables
   mac/export_to_cloud.py upload --out <dir> --bucket <name>            dry run: prints the wrangler commands
-  mac/export_to_cloud.py upload --out <dir> --bucket <name> --apply --local --config <wrangler.toml> [--persist-to D]
+  mac/export_to_cloud.py upload --out <dir> --bucket <name> --apply --local --config <wrangler.toml> [--env dev] [--persist-to D]
   mac/export_to_cloud.py upload --out <dir> --bucket <name> --apply --remote     (the user, at cutover only)
 
 Refuses ~/Documents/Meowsic itself (copy it first: `cp -c -R ~/Documents/Meowsic /tmp/meowsic-copy`; the copy must not be
@@ -14,6 +15,7 @@ in use). Reads the copy read-only. Writes into --out:
   d1/mac-schema.sql    the Mac's CREATE statements of the exported tables (reference for the cloud migrations)
   report.json          counts per table + digests, left-out tables / columns, files missing / not referenced, oversize rows
 After writing it loads the SQL into a fresh SQLite with the cloud schema and checks every table's rows and digest.
+Queued / running jobs are exported as failed (the Mac helper would otherwise run them again in the cloud).
 Schema mapping rules (and the R2 key scheme) live in mac/cloud_schema.py.
 """
 from __future__ import annotations
@@ -25,6 +27,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,7 +45,41 @@ def open_ro(db: Path) -> sqlite3.Connection:
     return c
 
 
-def export(data: Path, out: Path, cloud_schema=None) -> dict:
+DEFAULT = object()
+OPEN_JOB = ('queued', 'running')
+
+
+def default_cloud_schema() -> list[Path] | None:
+    """cloud/migrations/*.sql of this checkout (the real D1 schema), or None when the folder is not there."""
+    m = sorted((cs.REPO / 'cloud' / 'migrations').glob('*.sql'))
+    return m or None
+
+
+def stop_open_jobs(cols, rows):
+    """Queued / running Mac jobs become failed: in the cloud the Mac helper would claim them and run them again."""
+    if 'status' not in cols: return rows
+    i = cols.index('status')
+    di, li = cols.index('done_at') if 'done_at' in cols else None, cols.index('log') if 'log' in cols else None
+    out = []
+    for r in rows:
+        r = list(r)
+        if r[i] in OPEN_JOB:
+            r[i] = 'failed'
+            if di is not None and not r[di]: r[di] = int(time.time() * 1000)
+            if li is not None:
+                try: lg = json.loads(r[li] or '[]')
+                except ValueError: lg = []
+                lg.append({'t': int(time.time() * 1000), 'msg': 'Failed: stopped by the move to the cloud (add it again)'})
+                r[li] = json.dumps(lg, ensure_ascii=False)
+        out.append(tuple(r))
+    return out
+
+
+def export(data: Path, out: Path, cloud_schema=DEFAULT) -> dict:
+    """cloud_schema: the D1 schema files to map onto (default: this checkout's cloud/migrations/*.sql); None or []
+    = keep the Mac's own tables and columns (mac-schema.sql)."""
+    if cloud_schema is DEFAULT: cloud_schema = default_cloud_schema()
+    cloud_schema = [Path(x) for x in cloud_schema] if cloud_schema else None
     data = guard_not_live(data, 'data folder')
     out = guard_not_live(out, 'output folder')
     db = data / 'meowsic.db'
@@ -59,6 +96,11 @@ def export(data: Path, out: Path, cloud_schema=None) -> dict:
         for t, ct, cols in tables:
             mc = [m for m, _ in cols]
             rows = c.execute(f'SELECT {",".join(cs.ident(x) for x in mc)} FROM {cs.ident(t)} ORDER BY rowid').fetchall()
+            if t == 'job':
+                new = stop_open_jobs(mc, rows)
+                stopped = sum(a != b for a, b in zip(rows, new))
+                rows = new
+                if stopped: notes.append(f'job: {stopped} queued / running job(s) exported as failed (the Mac helper starts fresh)')
             for r in rows:
                 s = cs.insert_sql(ct, [x for _, x in cols], r)
                 if len(s.encode()) > cs.D1_STATEMENT_MAX:
@@ -66,7 +108,7 @@ def export(data: Path, out: Path, cloud_schema=None) -> dict:
                                                'key': str(r[0])[:40]})
                 stmts.append(s)
             (out / 'd1' / 'tables' / f'{ct}.json').write_text(json.dumps([dict(zip([x for _, x in cols], r)) for r in rows], ensure_ascii=False))
-            n, dig = cs.table_digest(c, t, mc)
+            n, dig = cs.rows_digest(rows)
             report['tables'][ct] = {'from': t, 'rows': n, 'digest': dig, 'columns': [x for _, x in cols]}
         manifest, frep = r2_manifest(c, data)
         report['files'] = frep
@@ -152,7 +194,7 @@ def wrangler_bin() -> list[str]:
     return [w] if w else ['npx', '--no-install', 'wrangler']
 
 
-def upload(out: Path, bucket: str, apply=False, remote=False, local=False, config=None, persist=None, data=None) -> dict:
+def upload(out: Path, bucket: str, apply=False, remote=False, local=False, config=None, persist=None, data=None, env=None) -> dict:
     if apply and remote == local: raise Fatal('with --apply say exactly one of --remote / --local')
     manifest = json.loads((out / 'r2-manifest.json').read_text())
     base = Path(data) if data else None
@@ -166,6 +208,7 @@ def upload(out: Path, bucket: str, apply=False, remote=False, local=False, confi
         cmd = [*wrangler_bin(), 'r2', 'object', 'put', f'{bucket}/{m["key"]}', '--file', str(p), '--content-type', m['contentType']]
         cmd += ['--remote'] if remote else ['--local']
         if config: cmd += ['--config', str(config)]
+        if env: cmd += ['--env', env]
         if persist: cmd += ['--persist-to', str(persist)]
         if not apply:
             print(' '.join(_sh(x) for x in cmd)); continue
@@ -189,7 +232,8 @@ def main(argv=None):
     e = sub.add_parser('export')
     e.add_argument('--data', required=True)
     e.add_argument('--out', required=True)
-    e.add_argument('--cloud-schema', nargs='*')
+    e.add_argument('--cloud-schema', nargs='*', help='D1 schema files (default: cloud/migrations/*.sql of this checkout)')
+    e.add_argument('--mac-schema', action='store_true', help="keep the Mac's own tables / columns (no cloud schema)")
     u = sub.add_parser('upload')
     u.add_argument('--out', required=True)
     u.add_argument('--bucket', required=True)
@@ -198,18 +242,19 @@ def main(argv=None):
     u.add_argument('--remote', action='store_true')
     u.add_argument('--local', action='store_true')
     u.add_argument('--config')
+    u.add_argument('--env', help='a wrangler environment of that config (e.g. dev, for a local test)')
     u.add_argument('--persist-to')
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'export':
-            rep = export(Path(a.data), Path(a.out), a.cloud_schema)
+            rep = export(Path(a.data), Path(a.out), None if a.mac_schema else (a.cloud_schema or DEFAULT))
             rp = Path(a.out) / 'report.json'
             full = json.loads(rp.read_text()); full['data'] = str(Path(a.data).resolve()); rp.write_text(json.dumps(full, ensure_ascii=False, indent=1))
             print(json.dumps({'tables': {t: r['rows'] for t, r in rep['tables'].items()}, 'files': rep['files']['count'],
                               'bytes': rep['files']['bytes'], 'missing': len(rep['files']['missing']), 'oversize': len(rep['oversize']),
                               'verify': rep['verify'], 'notes': len(rep['notes'])}, indent=1))
             return 0 if rep['verify']['ok'] else 1
-        r = upload(Path(a.out), a.bucket, a.apply, a.remote, a.local, a.config, a.persist_to, a.data)
+        r = upload(Path(a.out), a.bucket, a.apply, a.remote, a.local, a.config, a.persist_to, a.data, a.env)
         if a.apply: print(json.dumps(r, indent=1))
         return 0 if not r['failed'] else 1
     except Fatal as e:

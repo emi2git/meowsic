@@ -1,5 +1,5 @@
 // Email to the admin only (send_email binding: Cloudflare Email Routing can mail only verified addresses, so it is
-// bound to the admin's Gmail in wrangler.toml). Every mail is also kept in D1 `email_log` (subject + body) and shown
+// sent only to ADMIN_EMAIL, a wrangler secret: no address is in the repo). Every mail is also kept in D1 `email_log` (subject + body) and shown
 // on the admin page /admin/mail: without a domain with Email Routing (e.g. on pages.dev / workers.dev) there is no
 // EMAIL binding, nothing is sent, and the admin reads alerts and Approve / Reject links there. In dev nothing is sent.
 import { isDev } from './auth.js';

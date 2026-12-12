@@ -150,27 +150,36 @@ describe('Mac helper API: a job from claim to done', () => {
     expect((await j(r)).cancelled).toBe(true);
   });
 
-  it('sing: vocal.m4a becomes the score’s sung audio; lyrics: waits (423) while the score is being edited', async () => {
+  it('sing: vocal.m4a (+ vocal.wav) becomes the score’s sung audio', async () => {
     const s = await j(await call('/api/items', { body: { kind: 'score', title: 'Sung', musicxmlText: XML('Sung') } }));
     const job = await j(await call('/api/jobs', { body: { kind: 'sing', title: 'Sung', fromItemId: s.id, outputs: ['voice'] } }));
     const c = await claimJob(job.id, ['sing']);
-    expect(c.job.inputs[0]).toMatchObject({ name: 'score.musicxml', key: `items/${s.id}/${s.id}.musicxml` });
+    expect(c.job.inputs[0]).toMatchObject({ name: 'score.musicxml', key: `items/${s.id}/${s.id}.musicxml`, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     const m4a = new Uint8Array(64); m4a.set(new TextEncoder().encode('\0\0\0 ftypM4A '));
     await mac(`/api/mac/jobs/${job.id}/files/vocal.m4a`, { method: 'PUT', body: m4a });
+    const wav = new Uint8Array(64); wav.set(new TextEncoder().encode('RIFF\0\0\0\0WAVEfmt '));
+    expect((await mac(`/api/mac/jobs/${job.id}/files/vocal.wav`, { method: 'PUT', body: wav })).status).toBe(200);
+    expect((await mac(`/api/mac/jobs/${job.id}/files/score.musicxml`, { method: 'PUT', body: MXL('A') })).status).toBe(400);
     await mac(`/api/mac/jobs/${job.id}/done`, { body: { result: { bpm: 100 } } });
     const it_ = await j(await call(`/api/items/${s.id}`));
     expect(it_).toMatchObject({ vocalAudio: `${s.id} vocal.m4a`, vocalBpm: 100 });
     expect((await call(`/api/items/${s.id}/vocal`, { headers: { Range: 'bytes=0-9' } })).status).toBe(206);
+  });
 
+  it('lyrics jobs stay on the Mac: refused (501 macOnly) at create and at retry, never queued', async () => {
+    const s = await j(await call('/api/items', { body: { kind: 'score', title: 'Words', musicxmlText: XML('Words') } }));
     const sh = await sheet(503, 'Words sheet');
-    const lj = await j(await call('/api/jobs', { body: { kind: 'lyrics', title: 'Sung', fromItemId: s.id, sheetId: sh.id } }));
-    await claimJob(lj.id, ['lyrics']);
-    await mac(`/api/mac/jobs/${lj.id}/files/score.musicxml`, { method: 'PUT', body: MXL('A') });
-    await call(`/api/items/${s.id}/editsession`, { body: { session: 'sess-ed' } });
-    expect((await mac(`/api/mac/jobs/${lj.id}/done`, { body: {} })).status).toBe(423);
-    await call(`/api/items/${s.id}/editsession/end`, { body: { session: 'sess-ed' } });
-    expect((await mac(`/api/mac/jobs/${lj.id}/done`, { body: {} })).status).toBe(200);
-    expect(await (await call(`/api/items/${s.id}/musicxml`)).text()).toContain('<step>A</step>');
+    const r = await call('/api/jobs', { body: { kind: 'lyrics', title: 'Words', fromItemId: s.id, sheetId: sh.id } });
+    expect(r.status).toBe(501);
+    const b = await j(r);
+    expect(b).toMatchObject({ macOnly: true, detail: expect.stringContaining('need the Mac') });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='lyrics'").first()).n).toBe(0);
+    // an old lyrics job imported from the Mac (failed) can't be retried into the cloud queue either
+    await env.DB.prepare("INSERT INTO job(id, kind, title, outputs, status, started_at, params) VALUES ('job-old-lyr', 'lyrics', 'Old', '[]', 'failed', 1, '{}')").run();
+    await env.DB.prepare(`INSERT INTO failure(id, at, source, name, refs, job_id, error, retry) VALUES ('fail-old-lyr', 1, 'lyrics', 'Old', '{}', 'job-old-lyr', 'x', '{"kind":"job","jobId":"job-old-lyr"}')`).run();
+    const rr = await call('/api/failures/fail-old-lyr/retry', { body: {} });
+    expect(rr.status).toBe(501);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='lyrics'").first()).n).toBe(1);
   });
 });
 

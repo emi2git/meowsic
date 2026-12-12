@@ -383,8 +383,8 @@ CREATE TABLE IF NOT EXISTS users (
   revoked_at   INTEGER,
   note         TEXT NOT NULL DEFAULT ''
 );
-INSERT OR IGNORE INTO users(email, role, status, created_at, approved_at, approved_by, note)
-  VALUES ('admin@example.com', 'admin', 'active', 0, 0, 'migration', 'owner');
+-- No seed row here (the repo is public): the owner's admin row is added once at setup with their own email
+-- (cloud/SETUP.md: wrangler d1 execute … INSERT INTO users … 'admin', 'active').
 
 -- Devices: a random id in an HttpOnly cookie (mz_device) per browser, per signed-in user.
 CREATE TABLE IF NOT EXISTS devices (

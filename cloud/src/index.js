@@ -196,6 +196,8 @@ export const WRITE_CAPS = { writes: 3000, bytes: 1500 * 1024 * 1024 };
 function preflight(request, env) {
   if (isDev(env) && !isLocalHost(request)) return json({ detail: 'Refused: development mode only runs on localhost.' }, 403);
   if (Object.values(env).some((v) => typeof v === 'string' && v.includes('REPLACE_'))) return json({ detail: 'Not set up yet (wrangler.toml still has REPLACE_ values).' }, 503);
+  // the owner / admin email is never in the repo (public): a wrangler secret, or .dev.vars made by the test runners
+  if (!/^[^@\s]+@[^@\s]+$/.test(String(env.OWNER_EMAIL || '')) || !/^[^@\s]+@[^@\s]+$/.test(String(env.ADMIN_EMAIL || ''))) return json({ detail: 'Not set up yet (OWNER_EMAIL / ADMIN_EMAIL secrets).' }, 503);
   if (!isDev(env)) {
     if (!env.PUBLIC_ORIGIN) return json({ detail: 'Not set up yet (PUBLIC_ORIGIN).' }, 503);
     if (new URL(request.url).host !== new URL(env.PUBLIC_ORIGIN).host) return json({ detail: 'Unknown host' }, 421);

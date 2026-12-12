@@ -4,7 +4,7 @@ Everything here needs your own Cloudflare / Google login, so Claude does none of
 All commands run in `~/git/apps/meowsic-cf/cloud` (or wherever branch `cloudflare` is checked out).
 Nothing is live until step 13. The Mac server and Tailscale keep running until you decide to switch them off.
 
-You need: the Cloudflare account admin@example.com (2-step verification on), and **a domain on Cloudflare**
+You need: the Cloudflare account `<your Gmail>` (2-step verification on), and **a domain on Cloudflare**
 (Email Routing and the Access login need one; any cheap domain from Cloudflare Registrar works). Below,
 `meowsic.example.com` = the host name you pick for the app, `example.com` = that domain.
 
@@ -41,6 +41,17 @@ npx wrangler whoami         # note the Account ID
    ```sh
    npx wrangler d1 migrations apply DB --remote
    ```
+5. Your own admin row (the migration seeds no one: the repo is public, so no address is in it). Type your Gmail:
+   ```sh
+   read -r "ME?Your Gmail: "; npx wrangler d1 execute DB --remote --command "INSERT OR IGNORE INTO users(email, role, status, created_at, note) VALUES ('$(printf %s "$ME" | tr 'A-Z' 'a-z')', 'admin', 'active', 0, 'owner')"
+   printf %s "$ME" | npx wrangler secret put OWNER_EMAIL; printf %s "$ME" | npx wrangler secret put ADMIN_EMAIL; unset ME
+   ```
+   The Worker refuses every request (503 "Not set up yet") until `OWNER_EMAIL` and `ADMIN_EMAIL` are set.
+
+> **The repo is public.** Your edits to `wrangler.toml` (database id, team domain, AUD tag, account id, host) stay on
+> this Mac: never commit them (`git update-index --skip-worktree cloud/wrangler.toml` keeps git from showing them).
+> Emails, tokens and keys go only into `wrangler secret put`. `node cloud/scripts/scan-public.mjs` (also run by
+> `npm test`) fails on any of them in a tracked file: run it before every push.
    The R2 bucket stays **private** (no public access, no r2.dev URL): files are served only through the Worker.
 
 ## 3. Zero Trust team
@@ -63,7 +74,7 @@ Zero Trust → **Access → Applications → Add an application → Self-hosted*
 
 | Name | Domain / path | Policy |
 |---|---|---|
-| Meowsic | `meowsic.example.com` (no path) | Name "Family", Action **Allow**, Include → **Emails**: `admin@example.com` (+ each family member) |
+| Meowsic | `meowsic.example.com` (no path) | Name "Family", Action **Allow**, Include → **Emails**: `<your Gmail>` (+ each family member) |
 | Meowsic request page | `meowsic.example.com` / `request-access` | Action **Bypass**, Include → Everyone |
 | Meowsic request API | `meowsic.example.com` / `api/request-access` | Action **Bypass**, Include → Everyone |
 | Meowsic Mac helper | `meowsic.example.com` / `api/mac` | Action **Service Auth**, Include → Service Token `meowsic-mac` (step 6) |
@@ -77,10 +88,11 @@ Then open the "Meowsic" app → **Overview** → copy the **Application Audience
    (or 1 year) → copy **Client ID** and **Client Secret** into the Mac Keychain as the helper's setup says
    (branch `cloudflare-mac`), then attach the token to the "Meowsic Mac helper" policy (step 5).
 2. Two bearer tokens (jobs + backup). Each command makes a token, keeps it only in the Keychain and gives Cloudflare
-   only its SHA-256 (use the Keychain service names from the helper's setup if they differ):
+   only its SHA-256 (the Keychain names `mac/helper.py` reads: service `meowsic-mac-helper` / `meowsic-mac-backup`, account
+   `token`; the service token as `meowsic-cf-access` / `client-id` and `client-secret`, see mac/SETUP.md):
    ```sh
-   T=$(openssl rand -hex 32); security add-generic-password -U -a meowsic -s meowsic-mac-helper-token -w "$T"; printf %s "$T" | shasum -a 256 | cut -d' ' -f1 | npx wrangler secret put MAC_HELPER_TOKEN_SHA256; unset T
-   T=$(openssl rand -hex 32); security add-generic-password -U -a meowsic -s meowsic-mac-backup-token -w "$T"; printf %s "$T" | shasum -a 256 | cut -d' ' -f1 | npx wrangler secret put MAC_BACKUP_TOKEN_SHA256; unset T
+   T=$(openssl rand -hex 32); security add-generic-password -U -s meowsic-mac-helper -a token -T /usr/bin/security -w "$T"; printf %s "$T" | shasum -a 256 | cut -d' ' -f1 | npx wrangler secret put MAC_HELPER_TOKEN_SHA256; unset T
+   T=$(openssl rand -hex 32); security add-generic-password -U -s meowsic-mac-backup -a token -T /usr/bin/security -w "$T"; printf %s "$T" | shasum -a 256 | cut -d' ' -f1 | npx wrangler secret put MAC_BACKUP_TOKEN_SHA256; unset T
    ```
    (The first `secret put` may ask to create the Worker: answer yes.)
 
@@ -91,9 +103,9 @@ Dashboard → **Turnstile → Add widget**: name "Meowsic", hostname `meowsic.ex
 
 ## 8. Email to you (alerts and access requests)
 1. Dashboard → `example.com` → **Email → Email Routing → Get started / Enable** → let it add its DNS records (MX + TXT).
-2. **Destination addresses → Add** `admin@example.com` → open the verification mail in Gmail → Verify.
+2. **Destination addresses → Add** `<your Gmail>` → open the verification mail in Gmail → Verify.
 3. `wrangler.toml`: `MAIL_FROM = "meowsic@example.com"` (any name at that domain; nothing else to create).
-   The `send_email` binding is already limited to `admin@example.com`: the Worker cannot mail anyone else.
+   The Worker only ever mails `ADMIN_EMAIL` (step 2.5), and Email Routing delivers only to verified addresses.
 
 ## 9. The signing secret for Approve / Reject links
 ```sh
@@ -119,7 +131,7 @@ npm test && npm run e2e         # local, synthetic data
 npx wrangler deploy             # the top-level (production) config only — never --env dev
 ```
 1. Open `https://meowsic.example.com/` → Google login → the app opens with an empty library ("Connected").
-2. An email "new device for admin@example.com" arrives. Open `https://meowsic.example.com/admin`: you and the device.
+2. An email "new device for `<your Gmail>`" arrives. Open `https://meowsic.example.com/admin`: you and the device.
 3. In a private window (not logged in): `https://meowsic.example.com/request-access` → send a request with a second
    Gmail of yours → the request email arrives → Approve → follow the page's one step (add the email to the "Family"
    policy) → that Gmail can now log in.
