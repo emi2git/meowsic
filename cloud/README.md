@@ -146,12 +146,13 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
 `web/js/engine/local.js`: the rest) when the store's engine mode is 'browser' (the cloud). The Worker answers
 `501 {engine: true, detail}` if a page without the engine sends one: `POST /api/items/{id}/editnotes[/preview|/clip]`
 (Edit notes), `POST …/simplepiano[/preview]` (Simple piano), `POST …/check` (Check bars: Looks right / Use other reading /
-Mark all), `GET/POST …/lyrics[/preview]` (lyrics by hand), `GET …/score-chords` (chords from notes, the ukulele panel).
+Mark all), `GET/POST …/lyrics[/preview]` (lyrics by hand), `GET …/score-chords` (chords from notes, the ukulele panel),
+`POST …/credit` (score credits, `creditxml.py`; in the cloud only the current file, not the kept original).
 Their reads stay in the Worker (`src/engineapi.js`, D1 / R2 only, no XML work): `GET …/simplepiano` (defaults; `main`
 off: main note only is a Mac job) and `GET …/check` (the kept check.json with page picture urls, or `{none}`).
 A save = GET MusicXML + ETag → the engine → `PUT …/musicxml` with `If-Match` (412 → the same settings made again on the
 score as it is now; 423 lock respected), `X-Meowsic-What` (the Activities detail, counts only) and `X-Meowsic-Act`
-(`simple-piano` · `bar-check` · `lyrics-fit` · `edit-notes`: the Activities type and title, as the Mac's; each its own
+(`simple-piano` · `bar-check` · `lyrics-fit` · `credit` · `edit-notes`: the Activities type and title, as the Mac's; each its own
 row with a 24 h Undo). "Save as new version" = `POST /api/items {fromItemId, musicxmlText, version, note, made}`
 (`made`: `simple-piano` | `lyrics-fit` adds the Mac's tag, Simple piano / Lyrics added). Check bars decisions are not
 written back into check.json in the cloud (the MusicXML's own list of bars still to check is what counts). Also the XML

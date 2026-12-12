@@ -133,6 +133,8 @@ def cases():
         add(f'{sname}: chords', 'score_chords', xml=x)
         add(f'{sname}: simple piano', 'simplepiano_preview', xml=x, settings={'level': 60, 'main': False, 'staccato': True, 'grace': True, 'marks': True})
         add(f'{sname}: sha', 'sha', xml=x)
+        add(f'{sname}: credit', 'credit', xml=x, source='YouTube', ai=0)
+        add(f'{sname}: credit arranged', 'credit', xml=x, source='From the score “x”', ai=0)
     add('short: bartime', 'editnotes_preview', xml=SHORT, ops=[{'op': 'bartime', 'bar': 1}])
     add('short: fillbar', 'editnotes_preview', xml=SHORT, ops=[{'op': 'fillbar', 'bar': 1}])
     # a typical long score (64 bars of piano) for the timings parity.mjs prints

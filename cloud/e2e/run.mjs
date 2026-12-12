@@ -129,7 +129,7 @@ async function main() {
   // 3c. Simple piano, Check bars, lyrics by hand and chords from notes run in the browser engine too (engine/local.js):
   // each saves with GET + ETag → PUT + If-Match, an Activities row of its own (24 h Undo); none reaches the Worker's 501
   const engineCalls = [];
-  A.page.on('response', (r) => { if (/\/(simplepiano\/preview|lyrics(\/preview)?|score-chords)$/.test(r.url()) || (/\/(simplepiano|check)$/.test(r.url()) && r.request().method() === 'POST')) engineCalls.push(`${r.request().method()} ${r.status()}`); });
+  A.page.on('response', (r) => { if (/\/(simplepiano\/preview|lyrics(\/preview)?|score-chords)$/.test(r.url()) || (/\/(simplepiano|check|credit)$/.test(r.url()) && r.request().method() === 'POST')) engineCalls.push(`${r.request().method()} ${r.status()}`); });
   const sp = await A.page.evaluate(async (xml) => (await (await fetch('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'score', title: 'E2E engine', musicxmlText: xml }) })).json()), XML_ENGINE);
   await A.page.evaluate(async () => { const m = await import('/js/store.js'); await m.store.resync(); });
   await A.page.goto(`${base}/#/item/${sp.id}`, { waitUntil: 'networkidle0' });
@@ -179,6 +179,16 @@ async function main() {
   // chords from notes (the ukulele panel's list) in the engine
   const ch = await A.page.evaluate(async (id) => { const { localApi } = await import('/js/engine/local.js'); return localApi('GET', `/items/${id}/score-chords`); }, sp.id);
   check(ch && ['notes', 'symbols'].includes(ch.from) && ch.chords.includes('C'), `chords from notes in the engine (${JSON.stringify(ch)})`);
+  // score credits (Claude-only tool on the Mac): the engine's creditxml, saved as its own Activities row
+  const cr = await A.page.evaluate(async (id) => {
+    const { localApi } = await import('/js/engine/local.js');
+    const dry = await localApi('POST', `/items/${id}/credit`, { dryRun: true });
+    const r = await localApi('POST', `/items/${id}/credit`, {});
+    const again = await localApi('POST', `/items/${id}/credit`, {});
+    const xml = await (await fetch(`/api/items/${id}/musicxml`)).text();
+    return { dry: dry.files.length, act: !!r.activity, again: again.files.length, by: xml.includes(`<creator type="arranger">${r.by}</creator>`) };
+  }, sp.id);
+  check(cr.dry === 1 && cr.act && cr.again === 0 && cr.by, `score credits brought up to date in the engine (${JSON.stringify(cr)})`);
   check(engineCalls.length === 0, `no engine feature reached the Worker (${engineCalls.join(', ')})`);
 
   // 4. device B (iPhone, a fresh browser = new device cookie) → one captured alert

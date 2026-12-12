@@ -7,6 +7,7 @@
 //   POST /items/{id}/lyrics/preview       {body}               -> the MusicXML text            (lyrics_api.preview)
 //   POST /items/{id}/lyrics               {body, mode, sha?}   -> lyrics_api.save
 //   GET  /items/{id}/score-chords                              -> {chords, from}               (scorechords.py)
+//   POST /items/{id}/credit               {dryRun?}            -> {ok, by, files, activity}    (items.refresh_credit)
 // The reads (GET …/simplepiano defaults, GET …/check data) stay with the store (the Worker: cloud/src/engineapi.js).
 // A save is GET MusicXML + ETag → the engine → PUT + If-Match with X-Meowsic-Act / X-Meowsic-What (the Activities
 // row, 24 h Undo); 412 (changed meanwhile) → the same settings made again on the score as it is now (a rebase: these
@@ -138,6 +139,17 @@ async function scoreChords(id) {
   return engine.call('score_chords', { xml: cur.text });
 }
 
+// ---------- credits (items.refresh_credit; only the current file: the cloud has no PUT for the original) ----------
+async function credit(id, body) {
+  const it = await item(id);
+  const first = await getScore(id);
+  const c = await engine.call('credit', { xml: first.text, source: it.source || '', ai: it.ai || 0 });
+  const out = { ok: true, by: c.by, files: c.changed ? [it.musicxml] : [], activity: null };
+  if (!c.changed || body.dryRun) return out;
+  const { put } = await saveInto(id, 'credit', async (text) => ({ xml: (await engine.call('credit', { xml: text, source: it.source || '', ai: it.ai || 0 })).xml, what: `credits: ${c.by}` }));
+  return { ...out, activity: put.activity };
+}
+
 const ROUTES = [
   ['POST', /^\/items\/([^/?]+)\/simplepiano\/preview$/, (id, b) => spPreview(id, b)],
   ['POST', /^\/items\/([^/?]+)\/simplepiano$/, (id, b) => spSave(id, b)],
@@ -146,6 +158,7 @@ const ROUTES = [
   ['POST', /^\/items\/([^/?]+)\/lyrics\/preview$/, (id, b) => lyricsPreview(id, b)],
   ['POST', /^\/items\/([^/?]+)\/lyrics$/, (id, b) => lyricsSave(id, b)],
   ['GET', /^\/items\/([^/?]+)\/score-chords$/, (id) => scoreChords(id)],
+  ['POST', /^\/items\/([^/?]+)\/credit$/, (id, b) => credit(id, b)],
 ];
 
 /** The handler for (method, path) when this browser answers it, else null. */

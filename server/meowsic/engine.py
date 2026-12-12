@@ -11,6 +11,7 @@ ENGINE_MODULES (scripts/engine-pack writes them into web/js/engine/meowsic-py.js
   simplepiano_preview {xml, settings}                   -> simplepiano.preview_of; `main` (music21) is Mac-only: 501
   score_chords      {xml}                               -> {chords, from}
   check_bar         {xml, bar, action, alt?}            -> {xml} (barcheck.apply_check)
+  credit            {xml, source?, ai?}                 -> {xml, by, changed} (creditxml: POST /api/items/{id}/credit)
   sha               {xml}                               -> {sha}
 call() answers JSON: {ok: true, result} or {ok: false, status, detail} (the HTTPException an endpoint would answer).
 """
@@ -23,7 +24,7 @@ from .errors import HTTPException
 ENGINE_MODULES = ('__init__', 'errors', 'engine', 'staffmove', 'barops', 'rangeops', 'structops', 'rescaleops', 'noteset',
                   'barnorm', 'easerests', 'divisions', 'multipart', 'chordops', 'chordname', 'dragops', 'octaveops',
                   'evenops', 'pedalops', 'editmerge', 'lyricsedit', 'lyricsfit', 'barcheck', 'simplepiano',
-                  'smoothrhythm', 'chordfind')
+                  'smoothrhythm', 'chordfind', 'creditxml')
 
 
 def _parse(xml):
@@ -89,13 +90,20 @@ def check_bar(xml, bar, action, alt=None):
     return {'xml': apply_check(xml, int(bar), action, alt)}
 
 
+def credit(xml, source='', ai=0):
+    from .creditxml import credit_xml, score_byline
+    by = score_byline(source or '', ai)
+    out = credit_xml(xml, None, by)
+    return {'xml': out, 'by': by, 'changed': out != xml}
+
+
 def sha(xml):
     from .lyricsedit import sha as _sha
     return {'sha': _sha(xml)}
 
 
 FUNCS = {f.__name__: f for f in (editnotes_preview, editnotes_clip, editnotes_apply, editnotes_rebase, lyrics_melody,
-                                 lyrics_apply, simplepiano_preview, score_chords, check_bar, sha)}
+                                 lyrics_apply, simplepiano_preview, score_chords, check_bar, credit, sha)}
 
 
 def call(name: str, args: str) -> str:

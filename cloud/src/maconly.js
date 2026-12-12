@@ -29,7 +29,6 @@ export const MAC_ONLY = [
   ['*', /^\/api\/versions(\/|$)/, 'Versions'],
   ['POST', /^\/api\/backup\/(import|snapshot)$/, 'Backup import'],
   ['POST', /^\/api\/items\/[^/]+\/sing$/, 'Make it sing'],
-  ['POST', /^\/api\/items\/[^/]+\/credit$/, 'Score credits'],
 ];
 
 // The score engine (M-PY): Python score operations that run in the browser through Pyodide in the cloud.
@@ -39,6 +38,7 @@ export const ENGINE = [
   ['*', /^\/api\/items\/[^/]+\/check$/, 'Check bars'],
   ['*', /^\/api\/items\/[^/]+\/lyrics(\/preview|\/sheet)?$/, 'Lyrics'],
   ['GET', /^\/api\/items\/[^/]+\/score-chords$/, 'Chords from notes'],
+  ['POST', /^\/api\/items\/[^/]+\/credit$/, 'Score credits'],
 ];
 
 export function notInCloud(method, path) {

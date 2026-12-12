@@ -53,7 +53,7 @@ async function api(method, path, body, { queue = true } = {}) {
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   try {
     // engine mode 'browser' (the cloud): the score features the Mac computes run in this browser (engine/local.js)
-    if (engineMode() === 'browser' && /^\/items\/[^/]+\/(lyrics|simplepiano|check|score-chords)\b/.test(path)) {
+    if (engineMode() === 'browser' && /^\/items\/[^/]+\/(lyrics|simplepiano|check|score-chords|credit)\b/.test(path)) {
       const { localRoute } = await import('./engine/local.js');
       const h = localRoute(method, path);
       if (h) return await h(body);
