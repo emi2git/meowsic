@@ -20,7 +20,7 @@ Worker  src/index.js   (run_worker_first: every request, pages too, passes it)
   ├─ auth.js      verify Cf-Access-Jwt-Assertion (RS256, JWKS cache, aud / iss / exp) + D1 users allowlist
   ├─ devices.js   device cookie mz_device, visit log, new-device alert (kept on /admin; email only if set up)
   ├─ access.js    request access (Turnstile, rate limits, uniform reply) + signed single-use Approve / Reject
-  ├─ admin.js     /admin usage dashboard, requests, users, devices (admin only, POST + same-origin)
+  ├─ admin.js     admin data + actions: JSON for the app's Admin screen (/api/admin/*) and the server pages (/admin/*)
   ├─ library.js   items, tags, plays, ink, settings, backup export, feedback, failures (D1)
   ├─ scores.js    MusicXML in R2 with ETag / If-Match (412), history copies, 24 h Undo
   ├─ files.js     pages / files / sung audio from R2 (range, ETag), sheet upload (type sniffing, size caps)
@@ -77,6 +77,15 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
   (nonce cleared in the same UPDATE), 7-day token; opening the link needs the admin's sign-in and only shows buttons;
   the change is a same-origin POST. Approve does not touch Cloudflare's API (no API token in the Worker): the page
   shows the one manual step (add the email to the Access policy) and a ready-to-copy invite.
+- **Admin screen in the app**: `#/admin[/requests|users|devices|mail]` (`web/js/views/admin.js`), a side menu entry under
+  Account (iPhone: More → Account) shown only to admins (health `user.admin`), with the waiting count on it. It reads
+  `GET /api/admin/{usage,requests,users,devices,mail}` and changes with JSON `POST /api/admin/{requests,users,devices}`:
+  every one needs an admin (`needAdmin`) and passes the /api write checks (Origin = PUBLIC_ORIGIN, JSON only, per-user
+  caps); the same owner guards as the forms (`admin.js` `userAction` / `deviceAction`). A browser page load of `/admin`,
+  `/admin/requests|users|devices|mail` (Sec-Fetch-Mode navigate) is sent on (303) to `/#/admin…` (a mail's
+  `?device=` link keeps the highlight); `/admin/decide` (the signed one-time link), the form POSTs and non-browser
+  fetches still get the server pages, which use the app's colours (light / dark). The service worker never answers
+  `/admin…` or `/signout` page loads.
 - **Mail**: off by default (production runs on workers.dev, which has no Email Routing): every alert / request is kept
   in D1 `email_log` and shown at `/admin/mail`; `GET /api/admin/badge` (admins) gives the app's header badge
   `{requests, newDevices, total}` (pending requests + devices first seen since the admin last opened `/admin/devices`;
@@ -106,7 +115,7 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
   be this site's; links in the requester's note are defanged (`hxxp`-style: `[:]//`, `[.]`) in the admin mail.
 - **Per-user caps**: 3000 writes and 1.5 GB uploaded per user per day (429), so one account cannot use up the free
   plan's D1 writes for everyone.
-- **Sign out** (sidebar, cloud only; `/signout`): a same-origin POST answered with `Clear-Site-Data: "cache",
+- **Sign out** (side menu → Account, iPhone More → Account; cloud only): an in-app confirm, then a same-origin form POST to `/signout` answered with `Clear-Site-Data: "cache",
   "cookies", "storage"` (offline copy, drafts, settings, SW caches gone from the device), then Access logout.
 - **Headers**: CSP everywhere (app: `script-src 'self'` + SHA-256 hashes of index.html's two inline scripts, computed
   at serve time; `'wasm-unsafe-eval'` for Pyodide; no `unsafe-eval`, no inline scripts otherwise; `frame-ancestors
@@ -153,6 +162,7 @@ R2 is the only usage-billed part of the (Free plan) account. Meowsic's caps: **7
 | `GET/POST /api/feedback`, `GET/PATCH/DELETE /api/feedback/{id}` | |
 | `GET /api/failures`, `POST /api/failures/{id}/retry` | |
 | `GET /api/admin/usage` | new, admin only (incl. `r2`: the R2 meter) |
+| `GET /api/admin/{requests,users,devices,mail}`, `POST /api/admin/{requests,users,devices}` | new, admin only (the app's Admin screen) |
 
 **(b) the browser engine (M-PY, Pyodide)** — the page answers these itself (`web/js/engine/editlocal.js`: Edit notes;
 `web/js/engine/local.js`: the rest) when the store's engine mode is 'browser' (the cloud). The Worker answers

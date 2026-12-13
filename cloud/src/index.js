@@ -88,6 +88,13 @@ const API = [
   r('POST', `/api/failures/${ID}/retry`, ({ env, m }) => jobs.retryFailure(env, d(m[1]))),
   r('GET', '/api/admin/usage', ({ env, user }) => { needAdmin(user); return admin.usageJson(env); }),
   r('GET', '/api/admin/badge', ({ env, user }) => { needAdmin(user); return admin.badge(env); }),
+  r('GET', '/api/admin/requests', ({ env, user }) => { needAdmin(user); return admin.requestsJson(env); }),
+  r('POST', '/api/admin/requests', ({ request, env, user }) => { needAdmin(user); return admin.apiRequests(request, env, user); }),
+  r('GET', '/api/admin/users', ({ env, user }) => { needAdmin(user); return admin.usersJson(env); }),
+  r('POST', '/api/admin/users', ({ request, env, user }) => { needAdmin(user); return admin.apiUsers(request, env, user); }),
+  r('GET', '/api/admin/devices', ({ request, env, user }) => { needAdmin(user); return admin.devicesJson(request, env); }),
+  r('POST', '/api/admin/devices', ({ request, env, user }) => { needAdmin(user); return admin.apiDevices(request, env, user); }),
+  r('GET', '/api/admin/mail', ({ request, env, user }) => { needAdmin(user); return admin.mailJson(request, env); }),
 ];
 
 const MAC = [
@@ -133,7 +140,7 @@ function match(table, method, path) {
 }
 
 // writes that don't change the library list (no new cache generation)
-const NO_GEN = /\/(editsession(\/end)?|editnotes\/draft(\/[^/]+)?)$|^\/api\/(feedback|plays)(\/|$)/;
+const NO_GEN = /\/(editsession(\/end)?|editnotes\/draft(\/[^/]+)?)$|^\/api\/(feedback|plays|admin)(\/|$)/;
 
 // ---------- security headers ----------
 const BASE_HEADERS = {
@@ -366,6 +373,14 @@ async function handle(request, env, ctx) {
 
   if (isAdmin) {
     needAdmin(user);
+    // a browser opening an admin page (a bookmark, a link in a mail): the admin screen inside the app (#/admin), with
+    // the app's menu. /admin/decide (the signed one-time link) and every POST stay server pages.
+    const sub = path === '/admin' ? '' : path.slice('/admin/'.length);
+    if (method === 'GET' && topLevel && request.headers.get('sec-fetch-mode') === 'navigate' && ['', 'requests', 'users', 'devices', 'mail'].includes(sub)) {
+      const dev = url.searchParams.get('device');
+      const to = `/#/admin${sub ? '/' + sub : ''}${dev && /^[0-9a-f]{1,64}$/i.test(dev) ? `?device=${dev}` : ''}`;
+      return finish(withHeaders(new Response(null, { status: 303, headers: { Location: to, 'Cache-Control': 'no-store' } }), CSP_PAGE));
+    }
     const hit = match(ADMIN, method, path);
     if (!hit) throw new HttpError(404, 'Not found');
     if (hit.allow) throw new HttpError(405, 'Method not allowed');

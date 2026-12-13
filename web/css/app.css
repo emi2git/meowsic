@@ -1416,7 +1416,28 @@ body:has(.viewer.noting) .toast { bottom: auto; top: calc(64px + var(--sat)); } 
 .update-pill { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 125; padding: 8px 14px; border-radius: 99px; border: 0; background: var(--acc); color: var(--acc-ink); font-weight: 700; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .2); cursor: pointer; }
 [data-device="phone"] .update-pill { bottom: calc(72px + env(safe-area-inset-bottom)); }
 /* the cloud's admin badge (adminbadge.js) */
-.admin-badge { display: inline-block; margin: -4px 0 8px 12px; padding: 2px 10px; border-radius: 999px; background: #d93025; color: #fff; font-size: 12px; font-weight: 600; text-decoration: none; }
-.admin-badge[hidden] { display: none; }
+/* Admin (the cloud, admins only: views/admin.js): tabs, cards and tables in the app's own look */
+.admin .adm-tabs { margin-bottom: 14px; flex-wrap: nowrap; max-width: 100%; overflow-x: auto; }
+.admin .adm-tabs button { white-space: nowrap; }
+.admin .tiles { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.admin a.tile { color: inherit; }
+.admin a.tile:hover { border-color: var(--line2); }
+.adm-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: 12px; }
+.adm-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.adm-table th { background: var(--bg2); color: var(--mute); font-size: 12px; font-weight: 700; text-align: left; padding: 8px 10px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.adm-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; }
+.adm-table td.email { white-space: nowrap; }
+.adm-table tr:last-child td { border-bottom: 0; }
+.adm-table tr.hi td { background: var(--acc-soft); }
+.adm-table td.nowrap, .adm-table .nowrap { white-space: nowrap; }
+.adm-acts { display: flex; gap: 8px; align-items: center; margin-top: 8px; white-space: nowrap; }
+.adm-acts button { min-height: 34px; padding: 0 12px; }
+.adm-table meter { width: 90px; vertical-align: middle; }
+.adm-add { display: flex; gap: 10px; flex-wrap: wrap; }
+.adm-add input { flex: 1 1 220px; min-height: 40px; padding: 0 12px; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); }
+.adm-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg2); padding: 12px; border-radius: 10px; font-size: 13px; margin: 0; }
+.adm-mail h2 { font-size: 16px; margin-bottom: 4px; }
+.adm-steps { padding-left: 20px; }
+@media (max-width: 760px) { .adm-table td { max-width: 15em; } .admin .tiles { grid-template-columns: 1fr 1fr; } .admin .tile b { font-size: 22px; } .admin .adm-tabs button { padding: 0 9px; } }
 #tab-more[data-admin-badge]:not([data-admin-badge=""]) { position: relative; }
 #tab-more[data-admin-badge]:not([data-admin-badge=""])::after { content: attr(data-admin-badge); position: absolute; top: 2px; right: 18%; min-width: 16px; padding: 0 4px; border-radius: 999px; background: #d93025; color: #fff; font-size: 10px; line-height: 16px; }

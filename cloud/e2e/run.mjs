@@ -13,6 +13,7 @@ import puppeteer from 'puppeteer-core';
 import { CLOUD, CHROME, ADMIN, MAC_UA, IPHONE_UA, counts, check, freePort, devVars, freshD1, jwt, makePng, XML, wrangler, startWorker, stopGroup } from './lib.mjs';
 
 const cspErrors = [];
+const document_has_old_badge = (html) => html.includes('id="admin-badge"');
 // a short tune for the engine features: a staccato note (Simple piano), bar 2 waiting for a check, a C major chord
 const XML_ENGINE = XML('C').replace('<score-partwise version="3.1">', '<score-partwise version="3.1"><identification><miscellaneous><miscellaneous-field name="meowsic-check-bars">2</miscellaneous-field></miscellaneous></identification>')
   .replace('<duration>4</duration><type>whole</type></note></measure>', '<duration>4</duration><type>whole</type><notations><articulations><staccato/></articulations></notations></note></measure>'
@@ -52,7 +53,7 @@ async function main() {
     await page.setUserAgent(ua);
     await page.setViewport({ width: 1200, height: 860 });
     await ctx.setCookie({ name: 'CF_Authorization', value: token, domain: 'localhost', path: '/', httpOnly: true });
-    page.on('console', (m) => { if (/Content Security Policy/i.test(m.text()) && !page.url().includes('/admin')) cspErrors.push(m.text().slice(0, 160)); });
+    page.on('console', (m) => { if (/Content Security Policy/i.test(m.text()) && !/^\/admin(\/|$)/.test(new URL(page.url()).pathname)) cspErrors.push(m.text().slice(0, 160)); });
     page.on('pageerror', (e) => console.log('  page error:', String(e.message).slice(0, 200)));
     return { ctx, page };
   };
@@ -319,29 +320,61 @@ async function main() {
   check(/iPhone · Safari/.test(after.at(-1)?.body || '') && /\/admin\/devices\?device=[0-9a-f]{32}/.test(after.at(-1)?.body || ''), 'the alert names the device and links to revoke it');
   await shot(B.page, '4-iphone');
 
-  // 5. the admin dashboard shows both devices
+  // 5. the admin screen: a browser opening /admin lands inside the app (#/admin), the side menu stays, Admin is on
   await A.page.goto(`${base}/admin`, { waitUntil: 'networkidle0' });
-  const dash = await A.page.content();
+  await A.page.waitForSelector('#adm-body .adm-table', { timeout: 10000 });
+  const inApp = await A.page.evaluate(() => ({ hash: location.hash, path: location.pathname, side: getComputedStyle(document.getElementById('side')).display !== 'none' && document.getElementById('side').getBoundingClientRect().width > 100,
+    on: document.querySelector('#side a.nav.on')?.id, tags: !!document.querySelector('#side a[href="#/tags"]'), stats: !!document.querySelector('#side a[href="#/stats"]'), h1: document.querySelector('#main .top h1')?.textContent,
+    tabs: [...document.querySelectorAll('.adm-tabs button')].map((b) => b.textContent) }));
+  check(inApp.path === '/' && inApp.hash === '#/admin' && inApp.side && inApp.on === 'side-admin' && inApp.tags && inApp.stats && inApp.h1 === 'Admin'
+    && inApp.tabs.join() === 'Usage,Requests,Users,Devices,Mail', `/admin opens the Admin screen inside the app, the side menu visible with Admin on (${JSON.stringify(inApp)})`);
+  const dash = await A.page.$eval('#adm-body', (e) => e.textContent);
   check(dash.includes('Mac · Chrome') && dash.includes('iPhone · Safari') && dash.includes(ADMIN), 'the dashboard shows who + both devices');
+  const look = await A.page.evaluate(() => { const c = document.querySelector('#adm-body .card'); const cs = getComputedStyle(c); const ref = getComputedStyle(document.body); return { font: cs.fontFamily === ref.fontFamily, radius: cs.borderRadius, bg: cs.backgroundColor }; });
+  check(look.font && look.radius === '18px', `the admin cards use the app's font and cards (${JSON.stringify(look)})`);
   await shot(A.page, '5-dashboard');
   // the R2 meter (never pay): stored GB vs the 7 GB cap, Class A / B this month vs their caps, the reset date
   const meter = await A.page.evaluate(() => {
     const cells = (sel) => [...document.querySelectorAll(`${sel} td`)].map((td) => td.textContent.trim());
     return { title: document.querySelector('#r2-meter')?.textContent || '', stored: cells('tr.r2-stored'), a: cells('tr.r2-class').slice(0, 3), b: cells('tr.r2-class:last-of-type'),
-      note: document.querySelector('#r2-meter + table + p')?.textContent || '' };
+      note: document.querySelector('#r2-note')?.textContent || '' };
   });
   const reset = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
   check(/never pay/.test(meter.title) && meter.stored[2] === '7.00 GB' && meter.a[2] === '400,000' && meter.b[2] === '4,000,000'
     && Number(meter.b[1].replace(/,/g, '')) > 0 && meter.note.includes(reset), `the admin page shows the R2 meter (${JSON.stringify(meter).slice(0, 300)})`);
+  // every tab inside the app; dark theme follows the app
+  for (const [tab, sel, want] of [['users', '#adm-add', ADMIN], ['devices', '.adm-table', 'iPhone · Safari'], ['mail', '.adm-mail, #adm-body .card', 'new device for']]) {
+    await A.page.click(`.adm-tabs button[data-tab="${tab}"]`);
+    const ok = await A.page.waitForFunction((t, s, w) => location.hash === `#/admin/${t}` && document.querySelector(`#adm-body ${s.split(', ')[0]}`) && document.getElementById('adm-body').textContent.includes(w) && !!document.querySelector('#side-admin.on'),
+      { timeout: 10000 }, tab, sel, want).then(() => true).catch(() => false);
+    check(ok, `Admin → ${tab}: loads inside the app, side menu still on Admin`);
+  }
+  await A.page.evaluate(() => { localStorage.setItem('meowsic-theme', 'dark'); document.documentElement.dataset.theme = 'dark'; });
+  const darkBg = await A.page.$eval('#adm-body .card', (e) => getComputedStyle(e).backgroundColor);
+  check(darkBg === 'rgb(34, 39, 47)', `the admin screen follows the dark theme (${darkBg})`);
+  await A.page.evaluate(() => { localStorage.setItem('meowsic-theme', 'light'); document.documentElement.dataset.theme = 'light'; });
+  // the alert's link (/admin/devices?device=…) opens the Devices tab with that device highlighted
+  const devId = /\/admin\/devices\?device=([0-9a-f]{32})/.exec(after.at(-1)?.body || '')?.[1];
+  await A.page.goto(`${base}/admin/devices?device=${devId}`, { waitUntil: 'networkidle0' });
+  const hi = await A.page.waitForFunction(() => document.querySelector('#adm-body tr.hi')?.textContent || false, { timeout: 10000 }).then((h) => h.jsonValue()).catch(() => '');
+  check(/iPhone · Safari/.test(hi), "the alert's device link opens Admin → Devices with that device highlighted");
   await A.page.goto(`${base}/`, { waitUntil: 'networkidle0' });
   const usage = await A.page.evaluate(async () => (await (await fetch('/api/admin/usage')).json()).devices.length);
   check(usage === 2, 'the usage API lists both devices');
   // 6. Sign out on device B: the app's local copy is wiped (Clear-Site-Data), then it is signed out
   await B.page.evaluate(() => localStorage.setItem('meowsic-e2e-private', '1'));
   await B.page.goto(`${base}/`, { waitUntil: 'networkidle0' });
-  check(await B.page.evaluate(() => [...document.querySelectorAll('a[href="/signout"]')].length > 0), 'Sign out is in the sidebar (cloud only)');
-  await B.page.goto(`${base}/signout`, { waitUntil: 'networkidle0' });
-  await Promise.all([B.page.waitForNavigation({ waitUntil: 'networkidle0' }), B.page.click('form[action="/signout"] button')]);
+  check(await B.page.evaluate(() => !!document.querySelector('#side a#side-signout.nav[href="/signout"]')), 'Sign out is a side menu entry (cloud only)');
+  // on the iPhone (tab bar): More → Account → Sign out; the in-app confirm, then the POST /signout
+  await B.page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await B.page.reload({ waitUntil: 'networkidle0' });
+  await B.page.click('#tab-more');
+  const moreB = await B.page.$$eval('.menu button span, .menu .mhead', (e) => e.map((x) => x.textContent));
+  check(moreB.includes('Account') && moreB.includes('Sign out') && moreB.some((t) => /^Admin/.test(t)), `iPhone (an admin): More menu has Account → Admin, Sign out (${moreB.join(', ')})`);
+  const so = await B.page.evaluateHandle(() => [...document.querySelectorAll('.menu button')].find((b) => b.textContent.includes('Sign out')));
+  await so.click();
+  await B.page.waitForSelector('.modal [data-ok]', { timeout: 5000 });
+  await Promise.all([B.page.waitForNavigation({ waitUntil: 'networkidle0' }), B.page.click('.modal [data-ok]')]);
   const left = await B.page.evaluate(() => localStorage.getItem('meowsic-e2e-private'));
   const cookies = await B.ctx.cookies();
   check(left === null && !cookies.some((c) => c.name === 'CF_Authorization'), 'Sign out cleared the device (storage + sign-in cookie)');
@@ -368,17 +401,54 @@ async function main() {
   const api = await A.page.evaluate(async () => (await fetch('/api/admin/badge')).json());
   await A.page.goto(`${base}/#/library`, { waitUntil: 'networkidle0' });
   await A.page.reload({ waitUntil: 'networkidle0' });
-  const badge = await A.page.waitForFunction((n) => { const a = document.getElementById('admin-badge'); return a && !a.hidden && a.textContent.includes(String(n)) ? { text: a.textContent, href: a.getAttribute('href') } : false; },
+  const badge = await A.page.waitForFunction((n) => { const a = document.getElementById('side-admin'); const i = a?.querySelector('i'); return i && !i.hidden && i.textContent.includes(String(n)) ? { text: a.textContent.trim(), href: a.getAttribute('href'), cls: a.className } : false; },
     { timeout: 10000 }, api.total).then((h) => h.jsonValue()).catch(() => null);
-  check(api.requests === 2 && badge?.href === '/admin', `the admin badge shows ${api.total} new (2 requests + ${api.newDevices} new devices) and links to /admin (${JSON.stringify(badge)})`);
+  check(api.requests === 2 && badge?.href === '#/admin' && /\bnav\b/.test(badge.cls) && !document_has_old_badge(await A.page.content()), `the side menu's Admin entry shows ${api.total} new (2 requests + ${api.newDevices} new devices), a normal menu entry to #/admin (${JSON.stringify(badge)})`);
+  // Requests inside the app: Approve shows the invite + the Access step; Reject asks first
+  await A.page.click('#side-admin');
+  await A.page.waitForSelector('.adm-tabs', { timeout: 10000 });
+  await A.page.click('.adm-tabs button[data-tab="requests"]');
+  await A.page.waitForSelector('button[data-req="req-e2e-1"][data-action="approve"]', { timeout: 10000 });
+  // the admin screen at iPad and iPhone widths (screenshots for a person to look at)
+  const IPAD_UA = 'Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+  const sizes = [['ipad', IPAD_UA, { width: 820, height: 1180, isMobile: true, hasTouch: true }], ['iphone', IPHONE_UA, { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }]];
+  for (const [name, ua, vp] of sizes) {
+    const P = await A.ctx.newPage();
+    await P.setUserAgent(ua); await P.setViewport(vp);
+    for (const tab of ['', 'requests', 'devices']) {
+      await P.goto(`${base}/#/admin${tab ? '/' + tab : ''}`, { waitUntil: 'networkidle0' });
+      await P.waitForSelector('#adm-body .card', { timeout: 10000 });
+      const lay = await P.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, side: getComputedStyle(document.getElementById('side')).display !== 'none', tab: getComputedStyle(document.getElementById('tabbar')).display !== 'none', main: document.getElementById('main').getBoundingClientRect().width }));
+      if (!tab) check(lay.over <= 0 && (name === 'iphone' ? lay.tab : lay.side), `Admin at ${name} width: no page overflow, the app's ${name === 'iphone' ? 'tab bar' : 'side menu'} stays (${JSON.stringify(lay)})`);
+      await shot(P, `8-admin-${name}${tab ? '-' + tab : ''}`);
+      if (process.env.ADMIN_SHOTS) await P.screenshot({ path: join(process.env.ADMIN_SHOTS, `admin-${name}${tab ? '-' + tab : ''}.png`), fullPage: false });
+    }
+    if (name === 'iphone') {
+      await P.click('#tab-more');
+      const more = await P.$$eval('.menu button span, .menu .mhead', (e) => e.map((x) => x.textContent));
+      check(more.some((t) => /^Admin/.test(t)) && more.includes('Sign out'), `iPhone More menu: Admin + Sign out (${more.join(', ')})`);
+      if (process.env.ADMIN_SHOTS) await P.screenshot({ path: join(process.env.ADMIN_SHOTS, 'admin-iphone-more-menu.png') });
+    }
+    await P.close();
+  }
+  await A.page.click('button[data-req="req-e2e-1"][data-action="approve"]');
+  const inv = await A.page.waitForFunction(() => document.querySelector('#adm-invite')?.textContent || false, { timeout: 10000 }).then((h) => h.jsonValue()).catch(() => '');
+  check(inv.includes('someone@example.com') && sql("SELECT status FROM users WHERE email='someone@example.com'")[0]?.status === 'active', 'Admin → Requests → Approve: the user is let in and the invite to send is shown');
+  await A.page.click('.modal [data-close]');
+  await A.page.waitForSelector('button[data-req="req-e2e-2"][data-action="reject"]', { timeout: 10000 });
+  await A.page.click('button[data-req="req-e2e-2"][data-action="reject"]');
+  await A.page.waitForSelector('.modal [data-ok]', { timeout: 5000 });
+  await A.page.click('.modal [data-ok]');
+  const rej = await A.page.waitForFunction(() => !document.querySelector('button[data-req="req-e2e-2"]') || false, { timeout: 10000 }).then(() => true).catch(() => false);
+  check(rej && sql("SELECT status FROM access_requests WHERE id='req-e2e-2'")[0]?.status === 'rejected', 'Admin → Requests → Reject (after the in-app confirm)');
   await A.page.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); }); // the SW's fetches skip interception
   await A.page.setRequestInterception(true);
   const deny = (r) => (r.url().endsWith('/api/admin/badge') ? r.respond({ status: 403, contentType: 'application/json', body: '{"detail":"admins only"}' }) : r.continue());
   A.page.on('request', deny);
   await A.page.reload({ waitUntil: 'networkidle0' });
   await new Promise((r) => setTimeout(r, 800));
-  const hidden = await A.page.evaluate(() => { const a = document.getElementById('admin-badge'); return !a || a.hidden ? true : a.outerHTML; });
-  check(hidden === true, `the badge is hidden when /api/admin/badge answers 403 (${hidden})`);
+  const hidden = await A.page.evaluate(() => { const i = document.querySelector('#side-admin i'); return !i || i.hidden ? true : i.outerHTML; });
+  check(hidden === true, `the Admin entry's count is hidden when /api/admin/badge answers 403 (${hidden})`);
   A.page.off('request', deny);
   await A.page.setRequestInterception(false);
 
@@ -394,7 +464,9 @@ async function main() {
   M.on('request', (q) => { if (q.url().includes('/api/admin/')) asked.push(q.url()); });
   await M.goto(`${base}/#/library`, { waitUntil: 'networkidle0' });
   await new Promise((r) => setTimeout(r, 600));
-  const ui = await M.evaluate(() => ({ kb: !!document.querySelector('#side a[href="#/beta/keyboard"]'), badge: !!document.getElementById('admin-badge') }));
+  const ui = await M.evaluate(() => ({ kb: !!document.querySelector('#side a[href="#/beta/keyboard"]'), badge: !!document.getElementById('admin-badge') || !!document.getElementById('side-admin') || !!document.querySelector('#side a[href="#/admin"]'), signout: !!document.getElementById('side-signout') }));
+  await M.goto(`${base}/#/admin`, { waitUntil: 'networkidle0' });
+  const memberAdmin = await M.evaluate(() => document.getElementById('adm-body')?.textContent || '');
   await M.goto(`${base}/#/settings`, { waitUntil: 'networkidle0' });
   const st = await M.evaluate(() => ({ head: document.querySelector('.settings .card h2')?.textContent.trim(), imp: !!document.querySelector('#st-import'), text: document.querySelector('.settings')?.textContent || '' }));
   await M.goto(`${base}/#/manage`, { waitUntil: 'networkidle0' });
@@ -403,7 +475,10 @@ async function main() {
   const fix = await M.evaluate(() => document.querySelector('#mg-maconly')?.textContent || '');
   await M.goto(`${base}/#/activity`, { waitUntil: 'networkidle0' });
   const clean = await M.evaluate(() => !!document.querySelector('#ac-clean'));
-  check(asked.length === 0 && !ui.badge, `a normal user never calls /api/admin (${asked.length})`);
+  check(asked.length === 0 && !ui.badge, `a normal user: no Admin entry, never calls /api/admin (${asked.length})`);
+  check(ui.signout && /Admins only/.test(memberAdmin), `a normal user: Sign out in the side menu; #/admin says Admins only (${memberAdmin.slice(0, 60)})`);
+  const memberDirect = await M.evaluate(async () => (await fetch('/api/admin/users')).status);
+  check(memberDirect === 403, `a normal user calling /api/admin/users directly: 403 (${memberDirect})`);
   check(!ui.kb && st.head === 'Cloud connection' && !st.imp && !/Mac connection/.test(st.text) && !clean, `cloud: no Keyboard, Import backup or Clean up now; Settings says "Cloud connection" (${JSON.stringify({ ...st, text: undefined, clean })})`);
   check(/need the Mac app/.test(mg.msg) && mg.cards.join() === 'Trash' && /need the Mac app/.test(fix), `cloud: Manage library says what needs the Mac app, only Trash is offered (${mg.cards.join()})`);
   // 10. Add sheet music in the cloud: photos only; a sheet already in the library says why ("Added 0 sheets" never

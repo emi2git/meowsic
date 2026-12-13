@@ -130,8 +130,15 @@ s.net.next = [status(502)];
 ({ r } = await s.get('/', { navigate: true }));
 check(r.status === 200 && /app/.test(await r.text()), 'navigation 502: the saved shell');
 
-// 7. the shell version moved on (a changed sw.js must reach the devices)
-check(/meowsic-shell-v(\d+)/.test(SRC) && Number(SRC.match(/meowsic-shell-v(\d+)/)[1]) >= 73, 'SW version bumped (v73+)');
+// 7. /admin… and /signout page loads go straight to the network (the Worker sends /admin on to the app's #/admin with
+// a redirect, which must reach the browser as it is, never the saved shell)
+for (const p of ['/admin', '/admin/devices?device=ab', '/signout']) {
+  const { answered } = await s.get(p, { navigate: true });
+  check(!answered, `navigation ${p}: not answered by the service worker`);
+}
+
+// 8. the shell version moved on (a changed sw.js must reach the devices)
+check(/meowsic-shell-v(\d+)/.test(SRC) && Number(SRC.match(/meowsic-shell-v(\d+)/)[1]) >= 74, 'SW version bumped (v74+)');
 
 console.log(`check-sw: ${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

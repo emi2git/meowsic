@@ -168,9 +168,14 @@ export async function decide(env, admin, id, action, nonce = null) {
   return row.email;
 }
 
-export function approvedPage(env, email, origin) {
+/** After an approve: where to add the email in Cloudflare Access, and the invite to send by hand. */
+export function approvedInfo(env, email, origin) {
   const dash = env.CF_ACCOUNT_ID ? `https://one.dash.cloudflare.com/${encodeURIComponent(env.CF_ACCOUNT_ID)}/access/apps` : 'https://one.dash.cloudflare.com/';
-  const invite = `Hi! You now have access to Meowsic: ${origin}/ — sign in with Google using ${email}.`;
+  return { dash, invite: `Hi! You now have access to Meowsic: ${origin}/ — sign in with Google using ${email}.` };
+}
+
+export function approvedPage(env, email, origin) {
+  const { dash, invite } = approvedInfo(env, email, origin);
   return page('Approved', `${adminNav()}<h1>Approved: ${esc(email)}</h1><div class="card">
 <p>One more step (Cloudflare does not let this app change its own sign-in rules):</p>
 <ol><li>Open <a href="${esc(dash)}" target="_blank" rel="noopener">Cloudflare Zero Trust → Access → Applications</a> → <b>Meowsic</b> → Policies → <b>Family</b> → Include → Emails, add <code>${esc(email)}</code>, Save.</li>

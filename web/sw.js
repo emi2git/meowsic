@@ -3,7 +3,7 @@
 // Saved copies are kept tidy: one copy per URL path (the newest ?v=), an index in IndexedDB with the
 // size and last use of each, a size cap (least recently used go first), and a clean-up the app asks
 // for after each sync with the Mac (items the Mac no longer has). The app shell is never touched.
-const SHELL = 'meowsic-shell-v73', DATA = 'meowsic-data-v1';
+const SHELL = 'meowsic-shell-v74', DATA = 'meowsic-data-v1';
 // the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
 // then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
 const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';
@@ -150,6 +150,9 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname === '/api/health') return;
   // who-am-I and the admin's data (every user's email and IP) are never saved and never served from a saved copy
   if (NEVER_SAVED.test(url.pathname)) return;
+  // the cloud's admin pages (/admin…: a page load there is sent on to the app's #/admin) and sign out: straight to the
+  // network, never the saved shell (an answered redirect must reach the browser as it is)
+  if (/^\/(admin|signout)(\/|$)/.test(url.pathname)) return;
   // API + item files: network first (fresh when the Mac is there), cache when it isn't.
   // Pages by number (/pages/n?v=…): an older saved copy of the same page beats no page.
   // Redirects are not followed here (redirect: 'manual'): a redirect on /api is the sign-in (an expired Access

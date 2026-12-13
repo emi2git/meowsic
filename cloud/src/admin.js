@@ -1,8 +1,8 @@
 // Admin pages (role admin only; index.js checks): usage dashboard, requests, users, devices.
 // All changes are POST forms with a same-origin check. Every value is escaped (html.js esc).
-import { HttpError, json, readText, sameOrigin } from './http.js';
+import { HttpError, json, readJson, readText, sameOrigin } from './http.js';
 import { esc, page, adminNav, fmtTime } from './html.js';
-import { decide, approvedPage } from './access.js';
+import { decide, approvedPage, approvedInfo } from './access.js';
 import { usage as r2Usage, GB } from './meter.js';
 
 const place = (r) => [r.city, r.country].filter(Boolean).join(', ') || '—';
@@ -72,7 +72,7 @@ async function markDevicesSeen(env) {
 
 function deviceTable(devices, focus = '') {
   return `<table><tr><th>Who</th><th>Device</th><th>Where</th><th>IP</th><th>First seen</th><th>Last seen</th><th>Requests</th><th></th></tr>
-${devices.map((d) => `<tr${d.id === focus ? ' style="background:#fff6d8"' : ''}><td>${esc(d.email)}</td><td>${esc(d.kind)} · ${esc(d.browser)}<br><span class="muted">${esc(d.ua.slice(0, 120))}</span></td>
+${devices.map((d) => `<tr${d.id === focus ? ' class="hi"' : ''}><td>${esc(d.email)}</td><td>${esc(d.kind)} · ${esc(d.browser)}<br><span class="muted">${esc(d.ua.slice(0, 120))}</span></td>
 <td>${esc(place(d))}</td><td>${esc(d.ip)}</td><td>${esc(fmtTime(d.first_seen))}</td><td>${esc(fmtTime(d.last_seen))}</td><td>${d.requests}</td>
 <td><form method="post" action="/admin/devices" class="inline"><input type="hidden" name="id" value="${esc(d.id)}"><input type="hidden" name="email" value="${esc(d.email)}">
 ${d.revoked_at ? `<span class="muted">revoked</span> <button name="action" value="allow">Allow again</button>` : `<button class="danger" name="action" value="revoke">Revoke</button>`}</form></td></tr>`).join('')}</table>`;
@@ -115,32 +115,44 @@ export async function postRequests(request, env, admin) {
 
 const owner = (env) => String(env.OWNER_EMAIL || '').toLowerCase(); // a secret; preflight refuses everything while it is unset
 
-export async function postUsers(request, env, admin) {
-  const f = await form(request);
-  const email = String(f.email || '').trim().toLowerCase();
+// The admin actions, shared by the server-rendered forms (/admin/*, same-origin form POSTs) and the app's admin screen
+// (/api/admin/*, JSON writes behind index.js checkWrite). Both need an admin (index.js needAdmin) first.
+export async function userAction(env, admin, rawEmail, action) {
+  const email = String(rawEmail || '').trim().toLowerCase();
   if (!email.includes('@') || email.length > 254) throw new HttpError(400, 'Bad email');
   const t = Date.now();
-  if (f.action === 'add' || f.action === 'activate') {
+  if (action === 'add' || action === 'activate') {
     await env.DB.prepare(`INSERT INTO users(email, role, status, created_at, approved_at, approved_by) VALUES (?, 'user', 'active', ?, ?, ?)
       ON CONFLICT(email) DO UPDATE SET status='active', approved_at=excluded.approved_at, approved_by=excluded.approved_by, revoked_at=NULL`).bind(email, t, t, admin.email).run();
-    return approvedPage(env, email, env.PUBLIC_ORIGIN || new URL(request.url).origin);
+    return { email, approved: true };
   }
-  if (f.action === 'revoke') {
+  if (action === 'revoke') {
     if (email === owner(env)) throw new HttpError(403, 'The owner cannot be revoked');
     await env.DB.prepare("UPDATE users SET status='revoked', revoked_at=? WHERE email=? AND role<>'admin'").bind(t, email).run();
-    return Response.redirect(new URL('/admin/users', request.url).toString(), 303);
+    return { email, approved: false };
   }
   throw new HttpError(400, 'Unknown action');
 }
 
+export async function deviceAction(env, admin, id, email, action) {
+  const revoke = action === 'revoke';
+  if (!revoke && action !== 'allow') throw new HttpError(400, 'Unknown action');
+  // only the owner may revoke the owner's devices (another admin could otherwise lock the owner out)
+  if (revoke && String(email || '') === owner(env) && admin.email !== owner(env)) throw new HttpError(403, "Only the owner can revoke the owner's devices");
+  await env.DB.prepare('UPDATE devices SET revoked_at=?, revoked_by=? WHERE id=? AND email=?')
+    .bind(revoke ? Date.now() : null, revoke ? admin.email : null, String(id || ''), String(email || '')).run();
+}
+
+export async function postUsers(request, env, admin) {
+  const f = await form(request);
+  const r = await userAction(env, admin, f.email, f.action);
+  if (r.approved) return approvedPage(env, r.email, env.PUBLIC_ORIGIN || new URL(request.url).origin);
+  return Response.redirect(new URL('/admin/users', request.url).toString(), 303);
+}
+
 export async function postDevices(request, env, admin) {
   const f = await form(request);
-  const revoke = f.action === 'revoke';
-  if (!revoke && f.action !== 'allow') throw new HttpError(400, 'Unknown action');
-  // only the owner may revoke the owner's devices (another admin could otherwise lock the owner out)
-  if (revoke && String(f.email || '') === owner(env) && admin.email !== owner(env)) throw new HttpError(403, "Only the owner can revoke the owner's devices");
-  await env.DB.prepare('UPDATE devices SET revoked_at=?, revoked_by=? WHERE id=? AND email=?')
-    .bind(revoke ? Date.now() : null, revoke ? admin.email : null, String(f.id || ''), String(f.email || '')).run();
+  await deviceAction(env, admin, f.id, f.email, f.action);
   return Response.redirect(new URL('/admin/devices', request.url).toString(), 303);
 }
 
@@ -154,4 +166,46 @@ export async function mailPage(request, env) {
 (${env.EMAIL ? 'email is set up' : 'no email domain set up: read them here'}). Kept 90 days.</p>
 ${rows.map((m) => `<div class="card"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(fmtTime(m.at))} · ${m.sent ? 'sent' : m.error ? `not sent: ${esc(m.error)}` : 'not sent (kept here)'}</span>
 <pre>${linked(m.body)}</pre></div>`).join('') || '<p>No mail yet.</p>'}`);
+}
+
+// ---------- JSON for the app's admin screen (web/js/views/admin.js, #/admin) ----------
+// Reads: GET /api/admin/{requests,users,devices,mail}. Writes: POST /api/admin/{requests,users,devices} with JSON;
+// index.js runs checkWrite (Origin = this site + JSON) and needAdmin before any of these. Never saved by the
+// service worker (sw.js NEVER_SAVED).
+const DEVICE_COLS = 'id, email, kind, browser, ua, ip, country, city, first_seen, last_seen, requests, revoked_at';
+
+export async function requestsJson(env) {
+  const rows = (await env.DB.prepare('SELECT id, email, note, country, ip, status, at, decided_at, decided_by FROM access_requests ORDER BY at DESC LIMIT 200').all()).results;
+  return json({ requests: rows });
+}
+export async function usersJson(env) {
+  const rows = (await env.DB.prepare('SELECT email, role, status, approved_at, revoked_at FROM users ORDER BY role, email').all()).results;
+  return json({ users: rows });
+}
+export async function devicesJson(request, env) {
+  const focus = new URL(request.url).searchParams.get('device') || '';
+  const rows = (await env.DB.prepare(`SELECT ${DEVICE_COLS} FROM devices ORDER BY (id=?) DESC, last_seen DESC LIMIT 300`).bind(focus).all()).results;
+  await markDevicesSeen(env);
+  return json({ devices: rows, focus });
+}
+export async function mailJson(request, env) {
+  const rows = (await env.DB.prepare('SELECT id, at, kind, subject, body, sent, error FROM email_log ORDER BY id DESC LIMIT 100').all()).results;
+  return json({ mail: rows, emailSetUp: !!env.EMAIL, origin: env.PUBLIC_ORIGIN || new URL(request.url).origin });
+}
+
+const bodyOf = (request) => readJson(request, 4096);
+export async function apiRequests(request, env, admin) {
+  const b = await bodyOf(request);
+  const email = await decide(env, admin, String(b.id || ''), b.action);
+  return json({ email, action: b.action, ...(b.action === 'approve' ? approvedInfo(env, email, env.PUBLIC_ORIGIN || new URL(request.url).origin) : {}) });
+}
+export async function apiUsers(request, env, admin) {
+  const b = await bodyOf(request);
+  const r = await userAction(env, admin, b.email, b.action);
+  return json({ ...r, ...(r.approved ? approvedInfo(env, r.email, env.PUBLIC_ORIGIN || new URL(request.url).origin) : {}) });
+}
+export async function apiDevices(request, env, admin) {
+  const b = await bodyOf(request);
+  await deviceAction(env, admin, b.id, b.email, b.action);
+  return json({ ok: true });
 }

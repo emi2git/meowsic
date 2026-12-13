@@ -2,7 +2,7 @@
 import './device.js'; // first: sets <html data-device> before anything draws
 import './update.js'; // the page updates itself when the Mac serves a newer shell / commit
 import { store } from './store.js';
-import { $, esc, icon, CAT, KIND, kindOf, menu } from './ui.js';
+import { $, esc, icon, CAT, KIND, kindOf, menu, confirmSheet } from './ui.js';
 import { libraryView } from './views/library.js';
 import { itemView } from './views/item.js';
 import { addSheetsView, addChordsView, addScoreView } from './views/add.js';
@@ -14,6 +14,8 @@ import { activityView } from './views/activity.js';
 import { manageView } from './views/manage.js';
 import { makeTagsView } from './views/maketags.js';
 import { helpView } from './views/help.js';
+import { adminView } from './views/admin.js';
+import { adminCount, startAdminBadge } from './adminbadge.js';
 import { placeBanner } from './conn.js';
 import './textinput.js'; // mic + double-tap select-all on every text box
 
@@ -46,7 +48,7 @@ const ROUTES = {
   library: libraryView, item: itemView,
   'add-sheets': addSheetsView, 'add-chords': addChordsView, 'add-score': addScoreView, jobs: addScoreView,
   tags: tagsView,
-  print: printView, stats: statsView, activity: activityView, activities: activityView, manage: manageView, 'make-tags': makeTagsView, developer: developerView, failed: failedView, settings: settingsView, help: helpView, beta: betaView,
+  print: printView, stats: statsView, activity: activityView, activities: activityView, manage: manageView, 'make-tags': makeTagsView, developer: developerView, failed: failedView, settings: settingsView, help: helpView, beta: betaView, admin: adminView,
 };
 
 // Beta pages load on demand (#/beta/keyboard → views/beta-keyboard.js, render(main, ctx)); a page not built yet shows "coming soon"
@@ -125,17 +127,21 @@ export function renderSide() {
       <a class="nav${on(v === 'developer')}" href="#/developer"><span>Feedback</span></a>
       <a class="nav${on(v === 'failed')}" href="#/failed"><span>Failed jobs</span></a>
       ${store.cloud ? '' : `<a class="nav${on(v === 'beta' && (parts[1] || 'keyboard') === 'keyboard')}" href="#/beta/keyboard">${icon('piano')}<span>Keyboard</span></a>`}
-      ${store.cloud ? `<a class="nav" href="/signout" target="_top">${icon('close')}<span>Sign out</span></a>` : ''}
+      ${store.cloud ? `<h3>Account</h3>
+      ${isAdmin() ? `<a class="nav${on(v === 'admin')}" id="side-admin" href="#/admin"><span>Admin</span>${adminCount() ? `<i class="live">${adminCount()}</i>` : ''}</a>` : ''}
+      <a class="nav" id="side-signout" href="/signout" target="_top"><span>Sign out</span></a>` : ''}
     </nav>
     <div class="side-foot ${store.mode}">${icon('wifi')}<span>${store.mode === 'server' ? (store.cloud ? 'Connected' : 'Connected to the Mac') : store.mode === 'offline' ? (store.items().length ? 'Offline — your last copy' : `Can’t reach ${store.where}`) : 'Preview'}</span></div>`;
   $('#side-add').onclick = (e) => addMenu(e.currentTarget);
+  const so = $('#side-signout');
+  if (so) so.onclick = (e) => { e.preventDefault(); signOut(); };
 
   const tab = (href, ic, label, active) => `<a href="${href}" class="${active ? 'on' : ''}">${icon(ic)}<span>${label}</span></a>`;
   $('#tabbar').innerHTML =
     tab(HOME, 'library', 'Library', v === 'library' || v === 'item') +
     `<button id="tab-add" class="tab-add" aria-label="Add music">Add</button>` +
     tab('#/stats', 'stats', 'Stats', v === 'stats') +
-    `<button id="tab-more" class="${['bin', 'settings', 'print', 'activity', 'activities', 'developer', 'failed', 'manage', 'help', 'tags', 'make-tags', 'beta'].includes(v) ? 'on' : ''}">${icon('more')}<span>More</span></button>`;
+    `<button id="tab-more" class="${['bin', 'settings', 'print', 'activity', 'activities', 'developer', 'failed', 'manage', 'help', 'tags', 'make-tags', 'beta', 'admin'].includes(v) ? 'on' : ''}">${icon('more')}<span>More</span></button>`;
   $('#tab-add').onclick = (e) => addMenu(e.currentTarget);
   $('#tab-more').onclick = (e) => menu(e.currentTarget, [
     { head: 'Manage' },
@@ -147,9 +153,23 @@ export function renderSide() {
     { label: 'Feedback', icon: 'tools', run: () => go('#/developer') },
     { label: 'Failed jobs', icon: 'warn', run: () => go('#/failed') },
     ...(store.cloud ? [] : [{ label: 'Keyboard', icon: 'piano', run: () => go('#/beta/keyboard') }]),
-    ...(store.cloud && $('#tab-more').dataset.adminBadge ? [{ label: `Admin (${$('#tab-more').dataset.adminBadge} new)`, icon: 'warn', run: () => { location.href = '/admin'; } }] : []),
+    ...(store.cloud ? [{ head: 'Account' }] : []),
+    ...(isAdmin() ? [{ label: adminCount() ? `Admin (${adminCount()} new)` : 'Admin', icon: 'warn', run: () => go('#/admin') }] : []),
+    ...(store.cloud ? [{ label: 'Sign out', icon: 'close', run: signOut }] : []),
   ]);
-  if (store.cloud && store.user?.admin) import('./adminbadge.js').then((m) => m.startAdminBadge()).catch(() => {});
+  if (isAdmin()) startAdminBadge();
+}
+
+const isAdmin = () => !!(store.cloud && store.user?.admin);
+
+// Sign out (the cloud): the Worker's POST /signout wipes this device's copy (Clear-Site-Data) and then signs out of
+// Access. A real form post (top-level), so the 303 and the wipe apply to the page; same origin (the Worker checks it).
+export async function signOut() {
+  if (!(await confirmSheet({ title: 'Sign out?', body: "This removes Meowsic's saved copy of the library from this device (offline copy, drafts, settings) and signs you out.", ok: 'Sign out and clear this device', danger: true }))) return;
+  const f = Object.assign(document.createElement('form'), { method: 'post', action: '/signout', target: '_top' });
+  f.id = 'signout-form';
+  document.body.append(f);
+  f.submit();
 }
 
 export function addMenu(anchor) {
