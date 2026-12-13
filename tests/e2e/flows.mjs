@@ -9,11 +9,26 @@ const BASE = ORIGIN + '/?preview=1';
 const browser = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--autoplay-policy=no-user-gesture-required'] });
 const page = await browser.newPage();
 await page.setViewport({ width: 1366, height: 1024 });
+// The library redraws itself after an action (draw, then a re-measure ~100 ms later when the header height
+// changed, library.js remeasure / onResize). A click that lands in between hits a node just swapped out:
+// look the selector up again and retry, instead of failing with "Node is detached from document".
+const click0 = page.click.bind(page);
+page.click = async (sel, opts) => {
+  for (let i = 0; ; i++) {
+    try { return await click0(sel, opts); } catch (e) {
+      if (i >= 5 || !/detached|not clickable/.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+};
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const db = async () => { await sleep(350); return page.evaluate(() => JSON.parse(localStorage.getItem('meowsic-mock-v6'))); };
+// the mock store writes localStorage on a 200 ms debounce, and headless Chrome can run that timer late
+// (~450 ms seen): poll up to 3 s for a condition on the saved data instead of one fixed wait
+const dbUntil = async (ok) => { let d; for (let t = 0; t < 3000; t += 100) { d = await db(); if (ok(d)) break; await sleep(100); } return d; };
 const go = async (h) => { await page.evaluate((h) => (location.hash = h), h); await sleep(400); };
 const text = (sel) => page.$eval(sel, (e) => e.textContent.trim());
 const count = (sel) => page.$$eval(sel, (e) => e.length);
@@ -50,6 +65,9 @@ await page.type('#lib-q', 'memory');
 await sleep(200);
 check('search finds Memory', (await page.$$eval('#lib-rows .row-title', (e) => e.map((x) => x.textContent))).includes('Memory'));
 await page.$eval('#lib-q', (e) => { e.value = ''; e.dispatchEvent(new Event('input')); });
+// leaving the search box redraws the list 300 ms later (library.js onBlur → onResize); let it settle first,
+// or that redraw swaps the header (#lib-sort-menu) out between two clicks: "Node is detached from document"
+await page.$eval('#lib-q', (e) => e.blur()); await sleep(500);
 check('no Add button and no kind tabs in the Mac header', !(await page.$('#lib-add')) && !(await page.$eval('.lib-top .seg', (e) => e.offsetWidth)));
 console.log('Default order: Last modified, newest first');
 {
@@ -234,9 +252,12 @@ check('only blue + red pens, eraser, text, undo, clear, done', (await page.$$eva
 await page.click('.inkbar [data-tool="text"]');
 { const b = await page.$eval('.page', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y }; });
   await page.mouse.click(b.x + 80, b.y + 300); await sleep(150);
+  // the box takes focus on a timer (annotate.js editText): typing before that goes nowhere on a busy machine
+  await page.waitForFunction(() => document.activeElement?.classList.contains('ink-text'), { timeout: 3000 }).catch(() => {});
   await page.keyboard.type('Slow here'); await page.keyboard.press('Enter'); await sleep(200); }
-d = await db();
-check('text box saved on the page', (d.annotations['s-001:3'] || []).some((x) => x.tool === 'text' && x.text === 'Slow here'));
+const savedText = (d) => (d.annotations['s-001:3'] || []).some((x) => x.tool === 'text' && x.text === 'Slow here');
+d = await dbUntil(savedText);
+check('text box saved on the page', savedText(d));
 { const before = d.annotations['s-001:3'].find((x) => x.tool === 'text').pts[0].slice();
   await page.click('.inkbar [data-tool="move"]');
   const b = await page.$eval('.page', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y }; });
@@ -279,8 +300,11 @@ console.log('Score');
 await go('#/item/m-02i'); await sleep(1500);
 check('notation drawn', (await count('#osmd svg')) >= 1);
 await page.click('#sc-play'); await sleep(2500);
-const pos = (await page.evaluate(() => window.__score.player.now()));
-check('playback moves the position', pos > 0.5, pos);
+// Chrome's fake audio output (live-guard) can run its clock far slower than real time on a busy / battery Mac
+// (0.04 s per second seen 2026-12-13); the position follows that clock, so wait for it to move instead of a fixed 0.5 beat
+let pos = 0;
+for (let t = 0; t < 10000 && pos <= 0.05; t += 250) { pos = await page.evaluate(() => window.__score.player.now()); if (pos <= 0.05) await sleep(250); }
+check('playback moves the position', pos > 0.05, pos);
 check('play bar visible', await page.$eval('.playbar', (e) => e.style.display === 'block'));
 await page.click('#sc-play');
 const bpm0 = +(await text('#sc-rate'));
