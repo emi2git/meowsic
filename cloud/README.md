@@ -39,6 +39,15 @@ Why one Worker with static assets instead of a separate Pages project: one origi
 Access application), and `run_worker_first` lets the Worker check sign-in and set the security headers on every
 response, the app shell included. Static assets on Workers are free like Pages.
 
+Load speed (every request through Access + the Worker costs ~120–350 ms from the devices): the app's service worker
+serves the shell **cache-first** (`web/sw.js`: every app file precached at install, `SHELL_FILES` + `BUILD` made by
+`scripts/web-shell.mjs`), so a warm launch sends only the page check, `/sw.js`, `/api/health` and the library calls;
+`index.html` has a `<link rel="modulepreload">` per module (same script), so a cold load fetches the 69 modules at
+once instead of 6 import levels one after another. `asset()` gives vendor/ (osmd, piano, Pyodide), fonts and icons
+`Cache-Control: private, max-age=31536000, immutable`; the page, `sw.js`, JS / CSS and the manifest `no-cache`; every
+static file still passes the sign-in and gets the security headers. A deploy reaches the devices on their next launch:
+the changed `sw.js` installs, takes over, and `update.js` reloads once (`/api/health` shell / sha ≠ the page's stamp).
+
 Free-plan limits it is built for: 10 ms CPU per request (no image / XML processing in the Worker; the library list
 and the backup export are cached as JSON in R2 `cache/` and rebuilt only when a write bumps `cloud_meta.gen`),
 100 MB request bodies (uploads capped at 60 MB per sheet upload, 25 MB per page, 80 MB per audio file),

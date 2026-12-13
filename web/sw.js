@@ -3,11 +3,21 @@
 // Saved copies are kept tidy: one copy per URL path (the newest ?v=), an index in IndexedDB with the
 // size and last use of each, a size cap (least recently used go first), and a clean-up the app asks
 // for after each sync with the Mac (items the Mac no longer has). The app shell is never touched.
-const SHELL = 'meowsic-shell-v74', DATA = 'meowsic-data-v1';
+// The app shell (every app file, SHELL_FILES) is cache-first: a launch reads it all from this device, no round trip
+// per file (the cloud: each one passes Access + the Worker). Updates: any app file change changes sw.js (BUILD below,
+// and SHELL is bumped), so the browser installs the new worker on the next page load (sw.js is fetched fresh:
+// updateViaCache 'none'); it precaches the new files under the new SHELL, takes over, and js/update.js reloads the page
+// once when /api/health says a shell / sha other than the page's <meta name="meowsic-build">.
+const SHELL = 'meowsic-shell-v75', DATA = 'meowsic-data-v1';
 // the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
 // then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
 const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';
-const SHELL_FILES = ['./', 'index.html', 'css/app.css', 'css/photoimport.css', 'css/completeinfo.css', 'css/manage.css', 'css/beta.css', 'css/midiedit.css', 'css/lyricmode.css', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png', 'vendor/osmd.min.js'];
+// made by scripts/web-shell.mjs (rerun it after changing any app file; npm test fails until then): every app file,
+// precached at install, and a hash of their contents
+const SHELL_FILES = ["./","css/app.css","css/beta.css","css/completeinfo.css","css/lyricmode.css","css/manage.css","css/midiedit.css","css/photoimport.css","icon-180.png","icon-512.png","icon.svg","index.html","js/adminbadge.js","js/app.js","js/audio.js","js/chordchart.js","js/chordplay.js","js/chords.js","js/conn.js","js/cropbox.js","js/device.js","js/easyscore.js","js/editdraft.js","js/engine/editlocal.js","js/engine/engine.js","js/engine/local.js","js/engine/meowsic-py.json","js/engine/pyboot.js","js/engine/worker.js","js/feedbackapi.js","js/hands.js","js/incomplete.js","js/macjob.js","js/midi.js","js/midiedit.js","js/mock.js","js/musicxml.js","js/notevalue.js","js/pager.js","js/quickfeedback.js","js/saved.js","js/scoremodel.js","js/sha256.js","js/sheet-art.js","js/store.js","js/swipe.js","js/syllables.js","js/tagchips.js","js/textinput.js","js/ui.js","js/ukepanel.js","js/update.js","js/views/actions.js","js/views/activity.js","js/views/add.js","js/views/admin.js","js/views/annotate.js","js/views/autotag.js","js/views/beta-keyboard.js","js/views/checkbars.js","js/views/chordsview.js","js/views/completeinfo.js","js/views/editnotes.js","js/views/failed.js","js/views/feedback.js","js/views/help.js","js/views/info.js","js/views/item.js","js/views/library.js","js/views/lyricmode.js","js/views/lyricspanel.js","js/views/maketags.js","js/views/manage.js","js/views/managekit.js","js/views/more.js","js/views/organize.js","js/views/pageeditor.js","js/views/photoimport.js","js/views/print.js","js/views/review.js","js/views/score.js","js/views/scoreeditor.js","js/views/sheet.js","js/views/simplepiano.js","js/views/verified.js","manifest.webmanifest","vendor/osmd.min.js"];
+const BUILD = '52e4b78f3b45';
+// what the app-file rule (cache first) covers: the page's own files, never /api, /admin, /signout or /request-access
+const APP_FILE = /^\/(index\.html|manifest\.webmanifest|icon[\w.-]*\.(png|svg)|(css|js|vendor)\/[^?#]+)$/;
 const MB = 1024 * 1024, DEFAULT_CAP = 1024 * MB;
 
 // install: the shell straight from the Mac (never the browser's HTTP cache), then take over at once
@@ -16,7 +26,6 @@ self.addEventListener('install', (e) => e.waitUntil(caches.open(SHELL).then((c) 
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
   .then((keys) => Promise.all(keys.filter((k) => k !== SHELL && k !== DATA && k !== PYODIDE).map((k) => caches.delete(k))))
   .then(() => self.clients.claim())));
-const NAV_TIMEOUT = 4000; // a page load waits this long for the Mac before the saved shell is used
 
 // no network and nothing saved: say so (the app tells this apart from a real server error)
 const away = () => new Response(JSON.stringify({ offline: true }), { status: 503, headers: { 'Content-Type': 'application/json', 'X-Meowsic-Offline': '1' } });
@@ -126,19 +135,36 @@ async function stats(withUrls) {
   if (withUrls) out.urls = all.map((x) => ({ url: x.url, at: x.at, size: x.size }));
   return out;
 }
-// signed out for good (a navigation answered 401 / 403): the saved library and the saved shell go
+// signed out for good (a page load or an API call answered 401 / 403 for the sign-in, or sent to the login host): the
+// saved library and the saved shell go, so the next page load reaches the network (the login or the Worker's 403 page)
 const wipe = () => Promise.all([clearAll(), caches.delete(SHELL)]).catch(() => {});
 async function clearAll() {
   await caches.delete(DATA);
   await tx('entries', 'readwrite', (s) => s.clear());
 }
 
-// the app asks: { op: 'stats' | 'clean' | 'clear' | 'cap', ... } — the answer goes back on the port
+// the page itself, fetched again into this shell (js/update.js asks before it reloads for a new sha: the files are the
+// same, only the page's stamp moved on). Never an error, a redirect or a 401 / 403 answer.
+const ROOT = () => new URL('./', self.registration.scope).href;
+async function refreshPage() {
+  const r = await fetch(new Request(ROOT(), { cache: 'reload', redirect: 'manual' }));
+  if (r.ok && r.status === 200 && r.type !== 'opaqueredirect') { await (await caches.open(SHELL)).put(ROOT(), r); return true; }
+  return false;
+}
+// a redirect answered: does it stay on this origin (a trailing slash) or go to the login host (signed out)?
+async function leavesOrigin(url) {
+  try { const f = await fetch(url); return f.redirected && new URL(f.url).origin !== location.origin || f.status === 401 || f.status === 403; }
+  catch { return true; } // a cross-origin login page refuses the fetch (CORS)
+}
+// a 401 / 403 from the cloud Worker carries {auth}: the sign-in or the access is gone (wipe all); any other only the data
+const authLost = (r) => r.clone().json().then((b) => !!b?.auth, () => false);
+
+// the app asks: { op: 'stats' | 'clean' | 'clear' | 'page' | 'cap', ... } — the answer goes back on the port
 self.addEventListener('message', (e) => {
   const m = e.data || {}, port = e.ports[0];
   if (m.op === 'skipWaiting') return void self.skipWaiting(); // js/update.js: a new worker waiting → run it now
   if (!m.op || !port) return;
-  const run = { stats: () => stats(m.urls), clean: () => clean(m.items || []), clear: clearAll, cap: async () => { await tx('meta', 'readwrite', (s) => s.put(m.bytes, 'cap')); return { evicted: await enforceCap(m.bytes) }; } }[m.op];
+  const run = { stats: () => stats(m.urls), clean: () => clean(m.items || []), clear: clearAll, page: () => refreshPage(), cap: async () => { await tx('meta', 'readwrite', (s) => s.put(m.bytes, 'cap')); return { evicted: await enforceCap(m.bytes) }; } }[m.op];
   if (!run) return port.postMessage({ error: 'unknown op' });
   e.waitUntil(run().then((v) => port.postMessage({ ok: true, value: v }), (err) => port.postMessage({ error: String(err) })));
 });
@@ -179,9 +205,9 @@ self.addEventListener('fetch', (e) => {
         try { f = await fetch(e.request); } catch {}
         if (f && !f.redirected) r = f;
         else if (f && new URL(f.url).origin === location.origin && f.status !== 401 && f.status !== 403) return f;
-        else { e.waitUntil(clearAll().catch(() => {})); return signedOut(); }
+        else { e.waitUntil(wipe()); return signedOut(); }
       }
-      if (r.status === 401 || r.status === 403) { e.waitUntil(clearAll().catch(() => {})); return r; }
+      if (r.status === 401 || r.status === 403) { e.waitUntil(authLost(r).then((all) => (all ? wipe() : clearAll())).catch(() => {})); return r; }
       if (r.ok && r.status === 200) e.waitUntil(save(e.request.url, r.clone()).catch(() => {}));
       return r;
     })());
@@ -193,35 +219,43 @@ self.addEventListener('fetch', (e) => {
       || fetch(e.request).then((r) => { if (r.ok && r.status === 200) e.waitUntil(c.put(e.request, r.clone()).catch(() => {})); return r; })));
     return;
   }
-  // the page itself: network first, so a running Mac always wins; the saved shell (this version's only) after
-  // NAV_TIMEOUT or when the Mac is away. Saved under './' (one copy, whatever ?query / path it was opened with).
+  // the page itself: the saved shell at once (saved under './', whatever ?query / path it was opened with), checked
+  // with the network meanwhile: a 200 is kept for the next start (same files: a change of any app file comes with a
+  // new sw.js); 401 / 403 (the cloud: a removed user or a revoked device) or a redirect to the login host wipe the
+  // saved shell + library, so the next load shows the Worker's page / the login (the open app says so too: its API
+  // calls get the same answer). Nothing saved yet (first start, after a wipe): the network as it answers.
   if (e.request.mode === 'navigate') {
-    const root = new URL('./', self.registration.scope).href;
-    const net = fetch(e.request); // the Mac answers app files with no-store
+    const root = ROOT();
     e.respondWith((async () => {
       const shell = await caches.open(SHELL);
-      const saved = () => shell.match(root).then((r) => r || shell.match('index.html'));
-      let timer;
-      const late = new Promise((res) => { timer = setTimeout(() => res(null), NAV_TIMEOUT); });
-      try {
-        const r = await Promise.race([net, late]);
-        if (r && r.ok) { clearTimeout(timer); e.waitUntil(shell.put(root, r.clone()).catch(() => {})); return r; }
-        // 401 / 403 (the cloud: a removed user or a revoked device) pass through unchanged: the page says so and its
-        // Clear-Site-Data wipes the device; the saved copies go here too, so nothing is served from them again
-        if (r && (r.status === 401 || r.status === 403)) { clearTimeout(timer); await wipe(); return r; }
-        if (r) { clearTimeout(timer); return (await saved()) || r; } // the Mac answered with an error: the saved app, else its answer
-        // slow Mac: the saved shell now, if there is one (the page then checks /api/health and updates itself)
-        const s = await saved();
-        if (s) { e.waitUntil(net.then((x) => (x.ok ? shell.put(root, x) : (x.status === 401 || x.status === 403) && wipe())).catch(() => {})); return s; }
-        return await net;
-      } catch {
-        clearTimeout(timer);
-        return (await saved()) || away();
+      const saved = (await shell.match(root)) || (await shell.match('index.html'));
+      if (saved) {
+        e.waitUntil((async () => {
+          let r;
+          try { r = await fetch(e.request); } catch { return; } // offline: the saved shell is all there is
+          if (r.type === 'opaqueredirect') { if (await leavesOrigin(e.request.url)) await wipe(); return; }
+          if (r.status === 401 || r.status === 403) return wipe();
+          if (r.ok && r.status === 200) await shell.put(root, r);
+        })().catch(() => {}));
+        return saved;
       }
+      try {
+        const r = await fetch(e.request);
+        if (r.ok && r.status === 200) e.waitUntil(shell.put(root, r.clone()).catch(() => {}));
+        else if (r.status === 401 || r.status === 403) await wipe(); // passed through unchanged: its Clear-Site-Data wipes the rest
+        return r;
+      } catch { return away(); }
     })());
     return;
   }
-  // app files: network first so updates arrive at once; only this shell's cache as fallback (never an older one)
+  // app files (SHELL_FILES, the piano samples): cache first from this shell (precached at install); a file not there yet
+  // comes from the network once and is kept. ?v= cache busters are ignored (the shell itself is versioned).
+  if (APP_FILE.test(url.pathname)) {
+    e.respondWith(caches.open(SHELL).then(async (c) => (await c.match(e.request, { ignoreSearch: true }))
+      || fetch(e.request).then((r) => { if (r.ok && r.status === 200) e.waitUntil(c.put(e.request, r.clone()).catch(() => {})); return r; }, () => away())));
+    return;
+  }
+  // anything else on this origin: network first; only this shell's cache as fallback (never an older one)
   e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const copy = r.clone(); caches.open(SHELL).then((c) => c.put(e.request, copy)); } return r; })
-    .catch(() => caches.open(SHELL).then((c) => c.match(e.request).then((r) => r || (e.request.destination === 'document' ? c.match('index.html') : undefined))).then((r) => r || away())));
+    .catch(() => caches.open(SHELL).then((c) => c.match(e.request)).then((r) => r || away())));
 });

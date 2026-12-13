@@ -51,6 +51,15 @@ async function updateWorker() {
   })]);
 }
 
+// the saved page (the service worker serves the app cache-first) fetched again with its new stamp before a reload: a
+// new sha with the same files (no new sw.js) would otherwise reload into the same old stamp
+async function refreshPage() {
+  const ctl = navigator.serviceWorker?.controller;
+  if (!ctl) return;
+  const ch = new MessageChannel();
+  await Promise.race([sleep(5000), new Promise((res) => { ch.port1.onmessage = res; ctl.postMessage({ op: 'page' }, [ch.port2]); })]);
+}
+
 let pill = null, waitTimer = null;
 function showPill() {
   if (pill?.isConnected) return;
@@ -76,6 +85,7 @@ async function run() {
   const stale = h.shell !== build.shell || (!!h.sha && !!build.sha && h.sha !== build.sha);
   if (!stale) return;
   await updateWorker();
+  await refreshPage().catch(() => {});
   const target = `${h.shell} ${h.sha || ''}`;
   if (ss.get(RELOAD_KEY) === target) return showPill(); // reloaded for this already and still old: no loop
   if (editing()) {

@@ -196,6 +196,15 @@ function withHeaders(res, csp, extra = {}) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
+// How long a browser may keep a static file (every request still passes the sign-in check first: run_worker_first).
+// Long-lived (a year, immutable; private: never a shared cache): vendor/ (osmd, the piano samples, Pyodide in its
+// versioned folder), fonts and icons, which change only under a new name or ?v=. A vendor file that must change keeps
+// a new name (the app's service worker refetches its precache with cache: 'reload' anyway). The page, sw.js, the app's
+// JS / CSS and the manifest: no-cache (revalidated; the service worker's shell cache is what makes launches fast).
+const LONG_LIVED = /^\/(vendor\/|fonts\/|icon[\w.-]*\.(png|svg)$|[\w.-]+\.(woff2?|ttf|otf)$)/;
+const IMMUTABLE = 'private, max-age=31536000, immutable';
+export const cacheControlFor = (path) => (LONG_LIVED.test(path) ? IMMUTABLE : 'no-cache');
+
 async function asset(request, env) {
   let res = await env.ASSETS.fetch(request);
   // a page answered 304 (If-None-Match) has no body: its inline scripts' hashes (the CSP) need the HTML, so ask again
@@ -205,6 +214,12 @@ async function asset(request, env) {
     res = await env.ASSETS.fetch(new Request(request.url, { method: request.method, headers: h }));
   }
   const type = res.headers.get('content-type') || '';
+  const path = new URL(request.url).pathname;
+  // static files: their browser-cache lifetime (errors keep what the assets said)
+  if (!type.includes('text/html') && (res.status === 200 || res.status === 304)) {
+    const h = new Headers(res.headers); h.set('Cache-Control', cacheControlFor(path));
+    res = new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+  }
   // scripts get the app's policy too: a Web Worker (the Pyodide engine, web/js/engine/worker.js) runs under its own
   // script's CSP and needs 'wasm-unsafe-eval'; other assets get the strict one
   if (/javascript/.test(type)) return withHeaders(res, appCsp([], WASM_SCRIPTS.test(new URL(request.url).pathname)));

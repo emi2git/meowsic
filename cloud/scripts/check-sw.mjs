@@ -2,7 +2,8 @@
 //   - /api/admin/* and /api/me: never saved, never answered from a saved copy (the browser fetches them itself)
 //   - a saved API answer is served only on a real network failure (offline, or a TypeError without a redirect)
 //   - 401 / 403 / a redirect that leaves the origin (expired Access session): the saved copies are wiped
-//   - a page load answered 401 / 403 passes through (never the saved shell); the shell and data caches go
+//   - a page load: the saved shell first (cache first); a 401 / 403 / login redirect on the check wipes shell + data
+//   - app files: cache first from the shell
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,7 @@ function scope() {
   class FakeCache {
     constructor() { this.m = new Map(); }
     async put(k, r) { this.m.set(typeof k === 'string' ? k : k.url, r); }
-    async match(k, o = {}) { const u = typeof k === 'string' ? k : k.url; if (!o.ignoreSearch) return this.m.get(u); for (const [x, r] of this.m) if (x.split('?')[0] === u.split('?')[0]) return r; }
+    async match(k, o = {}) { const u = typeof k === 'string' ? k : k.url; const cl = (r) => r?.clone?.() ?? r; if (!o.ignoreSearch) return cl(this.m.get(u)); for (const [x, r] of this.m) if (x.split('?')[0] === u.split('?')[0]) return cl(r); }
     async keys(k, o = {}) { return [...this.m.keys()].filter((x) => !k || (o.ignoreSearch ? x.split('?')[0] === (typeof k === 'string' ? k : k.url).split('?')[0] : x === k)).map((url) => ({ url })); }
     async delete(k) { return this.m.delete(typeof k === 'string' ? k : k.url); }
   }
@@ -112,23 +113,62 @@ for (const n of [401, 403]) {
   check(r.status === 503, `${n}: no saved copy afterwards`);
 }
 
-// 6. a page load answered 401 / 403 (the cloud: a removed user or a revoked device) passes through unchanged, never
-// the saved shell, and the saved library + shell are wiped (the page shows the 403; its own script wipes the rest)
+// 6. a page load: the saved shell at once (cache first); the network check meanwhile. A 401 / 403 there (the cloud: a
+// removed user or a revoked device) wipes the saved shell + library, so the next load gets the Worker's page as is.
+const html = (t, n = 200) => () => new Response(`<html>${t}</html>`, { status: n, headers: { 'Content-Type': 'text/html' } });
+const shellKeys = async () => (await s.caches.keys()).filter((k) => /^meowsic-shell-v/.test(k));
 for (const n of [401, 403]) {
-  s.net.next = [() => new Response('<html>app</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })];
+  s.net.next = [html('app')];
   ({ r } = await s.get('/', { navigate: true }));
-  check(r.status === 200 && (await s.caches.keys()).some((k) => /^meowsic-shell-v/.test(k)), `navigation ${n}: the shell is saved first`);
+  check(r.status === 200 && (await shellKeys()).length === 1, `navigation ${n}: nothing saved → the network, the shell is saved`);
   s.net.next = [ok200({ items: [5] })]; await s.get('/api/library');
-  s.net.next = [() => new Response('<html>Access for this account was removed.</html>', { status: n, headers: { 'Content-Type': 'text/html' } })];
+  s.net.next = [html('Access for this account was removed.', n)];
   ({ r } = await s.get('/', { navigate: true }));
-  check(r.status === n && /removed/.test(await r.text()), `navigation ${n}: the answer as is, not the saved shell`);
-  check(!(await s.caches.keys()).some((k) => /^meowsic-shell-v/.test(k)) && (await s.data()).length === 0, `navigation ${n}: the saved shell and data are wiped`);
+  check(r.status === 200 && /app/.test(await r.text()), `navigation ${n}: the saved shell at once (no round trip)`);
+  check((await shellKeys()).length === 0 && (await s.data()).length === 0, `navigation ${n} (checked meanwhile): the saved shell and data are wiped`);
+  s.net.next = [html('Access for this account was removed.', n)];
+  ({ r } = await s.get('/', { navigate: true }));
+  check(r.status === n && /removed/.test(await r.text()), `navigation ${n}: the next load gets the answer as is`);
 }
-// a server error (5xx) on a page load still gets the saved shell (the Mac restarting)
-s.net.next = [() => new Response('<html>app</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })]; await s.get('/', { navigate: true });
+// a server error (5xx) on the check keeps the saved shell; a 200 there replaces it (same files, a newer stamp)
+s.net.next = [html('app')]; await s.get('/', { navigate: true });
 s.net.next = [status(502)];
 ({ r } = await s.get('/', { navigate: true }));
-check(r.status === 200 && /app/.test(await r.text()), 'navigation 502: the saved shell');
+check(r.status === 200 && /app/.test(await r.text()) && (await shellKeys()).length === 1, 'navigation, check 502: the saved shell, kept');
+s.net.next = [html('app v2')];
+({ r } = await s.get('/', { navigate: true }));
+check(/app<\/html>/.test(await r.text()), 'navigation: the saved page is served, not the network one');
+s.net.next = [typeError];
+({ r } = await s.get('/', { navigate: true }));
+check(/app v2/.test(await r.text()), 'the check\'s 200 is the next start\'s page; offline: the saved shell');
+// an Access session that ran out: the check is sent to the login host → wiped
+s.net.next = [opaqueRedirect, typeError];
+({ r } = await s.get('/', { navigate: true }));
+check(r.status === 200 && (await shellKeys()).length === 0, 'navigation, check redirected off-origin (login): the saved shell is wiped');
+
+// 6b. app files: cache first from the shell (no network when saved); a missing one comes from the network and is kept
+s.net.next = [html('app')]; await s.get('/', { navigate: true });
+const js = () => new Response('export const a = 1;', { status: 200, headers: { 'Content-Type': 'text/javascript' } });
+s.net.next = [() => Object.assign(js(), {})];
+const calls0 = s.net.calls.length;
+({ r } = await s.get('/js/app.js'));
+check(r.status === 200 && s.net.calls.length === calls0 + 1, 'app file not saved yet: from the network');
+({ r } = await s.get('/js/app.js'));
+check(r.status === 200 && s.net.calls.length === calls0 + 1 && /export/.test(await r.text()), 'app file saved: from the cache, no network');
+({ r } = await s.get('/js/app.js?v=3'));
+check(r.status === 200 && s.net.calls.length === calls0 + 1, 'app file with a ?v= cache buster: the saved copy');
+s.net.next = [typeError];
+({ r } = await s.get('/js/nothing.js'));
+check(r.status === 503, 'app file neither saved nor reachable: 503 offline');
+check(/const SHELL_FILES = \["\.\/",[^\n]*"js\/app\.js"/.test(SRC) && /const BUILD = '[0-9a-f]{12}'/.test(SRC), 'sw.js precaches the app files (SHELL_FILES, BUILD by scripts/web-shell.mjs)');
+// an API 401 / 403 for the sign-in ({auth}) wipes the saved shell too; another 401 / 403 only the data
+s.net.next = [() => new Response(JSON.stringify({ detail: 'removed', auth: 'revoked' }), { status: 403, headers: { 'Content-Type': 'application/json' } })];
+({ r } = await s.get('/api/library'));
+check(r.status === 403 && (await shellKeys()).length === 0, 'API 403 {auth}: the saved shell is wiped (a reload reaches the Worker)');
+s.net.next = [html('app')]; await s.get('/', { navigate: true });
+s.net.next = [status(403)];
+({ r } = await s.get('/api/library'));
+check(r.status === 403 && (await shellKeys()).length === 1, 'API 403 without {auth}: the saved shell stays');
 
 // 7. /admin… and /signout page loads go straight to the network (the Worker sends /admin on to the app's #/admin with
 // a redirect, which must reach the browser as it is, never the saved shell)
@@ -138,7 +178,7 @@ for (const p of ['/admin', '/admin/devices?device=ab', '/signout']) {
 }
 
 // 8. the shell version moved on (a changed sw.js must reach the devices)
-check(/meowsic-shell-v(\d+)/.test(SRC) && Number(SRC.match(/meowsic-shell-v(\d+)/)[1]) >= 74, 'SW version bumped (v74+)');
+check(/meowsic-shell-v(\d+)/.test(SRC) && Number(SRC.match(/meowsic-shell-v(\d+)/)[1]) >= 75, 'SW version bumped (v75+)');
 
 console.log(`check-sw: ${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);
