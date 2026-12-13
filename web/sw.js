@@ -8,14 +8,14 @@
 // and SHELL is bumped), so the browser installs the new worker on the next page load (sw.js is fetched fresh:
 // updateViaCache 'none'); it precaches the new files under the new SHELL, takes over, and js/update.js reloads the page
 // once when /api/health says a shell / sha other than the page's <meta name="meowsic-build">.
-const SHELL = 'meowsic-shell-v75', DATA = 'meowsic-data-v1';
+const SHELL = 'meowsic-shell-v76', DATA = 'meowsic-data-v1';
 // the browser engine's Pyodide (web/js/engine/, ~13 MB, versioned folder): fetched only when the engine first starts,
 // then always from this cache (cache-first; a new Pyodide = a new folder name here). Kept across shell versions.
 const PYODIDE = 'meowsic-pyodide-0.27.7', PYODIDE_PATH = '/vendor/pyodide/';
 // made by scripts/web-shell.mjs (rerun it after changing any app file; npm test fails until then): every app file,
 // precached at install, and a hash of their contents
 const SHELL_FILES = ["./","css/app.css","css/beta.css","css/completeinfo.css","css/lyricmode.css","css/manage.css","css/midiedit.css","css/photoimport.css","icon-180.png","icon-512.png","icon.svg","index.html","js/adminbadge.js","js/app.js","js/audio.js","js/chordchart.js","js/chordplay.js","js/chords.js","js/conn.js","js/cropbox.js","js/device.js","js/easyscore.js","js/editdraft.js","js/engine/editlocal.js","js/engine/engine.js","js/engine/local.js","js/engine/meowsic-py.json","js/engine/pyboot.js","js/engine/worker.js","js/feedbackapi.js","js/hands.js","js/incomplete.js","js/macjob.js","js/midi.js","js/midiedit.js","js/mock.js","js/musicxml.js","js/notevalue.js","js/pager.js","js/quickfeedback.js","js/saved.js","js/scoremodel.js","js/sha256.js","js/sheet-art.js","js/store.js","js/swipe.js","js/syllables.js","js/tagchips.js","js/textinput.js","js/ui.js","js/ukepanel.js","js/update.js","js/views/actions.js","js/views/activity.js","js/views/add.js","js/views/admin.js","js/views/annotate.js","js/views/autotag.js","js/views/beta-keyboard.js","js/views/checkbars.js","js/views/chordsview.js","js/views/completeinfo.js","js/views/editnotes.js","js/views/failed.js","js/views/feedback.js","js/views/help.js","js/views/info.js","js/views/item.js","js/views/library.js","js/views/lyricmode.js","js/views/lyricspanel.js","js/views/maketags.js","js/views/manage.js","js/views/managekit.js","js/views/more.js","js/views/organize.js","js/views/pageeditor.js","js/views/photoimport.js","js/views/print.js","js/views/review.js","js/views/score.js","js/views/scoreeditor.js","js/views/sheet.js","js/views/simplepiano.js","js/views/verified.js","manifest.webmanifest","vendor/osmd.min.js"];
-const BUILD = '52e4b78f3b45';
+const BUILD = '549c338a2328';
 // what the app-file rule (cache first) covers: the page's own files, never /api, /admin, /signout or /request-access
 const APP_FILE = /^\/(index\.html|manifest\.webmanifest|icon[\w.-]*\.(png|svg)|(css|js|vendor)\/[^?#]+)$/;
 const MB = 1024 * 1024, DEFAULT_CAP = 1024 * MB;
