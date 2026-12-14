@@ -15,6 +15,15 @@ _spec.loader.exec_module(dq)
 NOW = time.time()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_now():
+    """NOW per test, not at import: main() reads the real clock, and a slow run (a sleeping Mac at the 02:00
+    smoke) put 'a request 5 s ago' over the 5-minute window and the edit session past its 2-minute TTL."""
+    global NOW
+    NOW = time.time()
+
+
+
 def _data(tmp_path, lines=(), session_age_s=None):
     (tmp_path / 'work').mkdir(parents=True)
     log = []
